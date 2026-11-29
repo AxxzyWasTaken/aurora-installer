@@ -614,11 +614,13 @@ class VerifyRevertTest(Case):
 
 
 KVER = "6.18.4-400.aurora.fc44.aarch64"
+KVER2 = "6.18.5-400.aurora.fc44.aarch64"
 FAKE_SECBOOT = """#!/bin/sh
 d=$(dirname "$0")
 case "$1" in
   status) cat "$d/status.json" ;;
-  hook) echo "$*" >> "$d/hooks"; exit "$(cat "$d/hook-status")" ;;
+  hook) echo "$*" >> "$d/hooks"
+        if [ "$(cat "$d/hook-status")" != 0 ] || grep -qxF "$3" "$d/hook-fail" 2>/dev/null; then exit 1; fi ;;
   *) exit 2 ;;
 esac
 """
@@ -642,10 +644,15 @@ class FakeSecboot:
         patcher.start()
         case.addCleanup(patcher.stop)
 
-    def status(self, esp, present=True):
+    def status(self, esp, present=True, kernels=(KVER,)):
         (self.dir / "status.json").write_text(json.dumps({
             "config_present": present, "key_dir": str(self.keys), "esp": esp,
-            "ukis": [{"kernel": KVER, "path": "a.efi"}, {"kernel": None, "path": "other.efi"}]}))
+            "ukis": [{"kernel": k, "path": f"{k}.efi"} for k in kernels]
+            + [{"kernel": None, "path": "other.efi"}]}))
+
+    def fail_hook(self, kver):
+        """Only kver's rebuild fails (None: none does)."""
+        (self.dir / "hook-fail").write_text(f"{kver}\n" if kver else "")
 
     def fail_hooks(self, fail):
         (self.dir / "hook-status").write_text("1" if fail else "0")
@@ -781,6 +788,51 @@ class SecureBootTest(Case):
         self.assertEqual(archive_pin(self.esp), self.old)
         self.assertEqual(self.secboot.pinned(), self.old)
         self.assertEqual(self.secboot.hooks(), [f"hook add {KVER}"] * 2)
+
+    def test_a_failed_second_uki_rebuild_is_finished_by_the_next_run(self):
+        self.secboot.status(esp=str(self.esp), kernels=(KVER, KVER2))
+        self.secboot.fail_hook(KVER2)
+        with self.assertRaisesRegex(awf.Unbound, f"'aurora-secboot hook add {KVER2}' succeeds"):
+            self.update(self.esp, self.macos(wifi_tree("new")))
+        new = archive_pin(self.esp)
+        st = awf.read_state(self.state)
+        # Not complete: the entry names the archive the pin and UKIs must follow.
+        self.assertEqual(st["rebind"], {"digest": new.strip()[len("sha256:"):]})
+        self.assertEqual(st["result"], "updated")
+        self.assertIn("pending", st)
+        self.assertEqual(self.secboot.hooks(), [f"hook add {KVER}", f"hook add {KVER2}"])
+        # Still failing: the entry stays.
+        with self.assertRaises(awf.Unbound):
+            awf.resume_rebind(self.esp, st, self.state, self.out.append)
+        self.assertIn("rebind", awf.read_state(self.state))
+        # Fixed: the next run finishes it, and the boot check starts at the next boot.
+        self.secboot.fail_hook(None)
+        with mock.patch.object(awf, "boot_id", return_value="the boot that finished it"):
+            st = awf.resume_rebind(self.esp, awf.read_state(self.state), self.state, self.out.append)
+        self.assertNotIn("rebind", st)
+        self.assertNotIn("rebind", awf.read_state(self.state))
+        self.assertEqual(st["pending"]["boot_id"], "the boot that finished it")
+        self.assertEqual(self.secboot.pinned(), new)
+        self.assertEqual(self.secboot.hooks()[-2:], [f"hook add {KVER}", f"hook add {KVER2}"])
+
+    def test_a_failed_rollback_rebind_is_retried_until_it_succeeds(self):
+        self.secboot.status(esp=str(self.esp), kernels=(KVER, KVER2))
+        st, backup = self.changed()
+        self.assertNotIn("rebind", awf.read_state(self.state), "the update completed")
+        self.secboot.fail_hook(KVER2)
+        with self.assertRaisesRegex(awf.Unbound, f"hook add {KVER2}"):
+            self.dead_boot(st)
+        st = awf.read_state(self.state)
+        self.assertEqual(archive_pin(self.esp), self.old, "the previous files are back")
+        self.assertEqual(st["result"], "reverted")
+        self.assertNotIn("pending", st)
+        # The retry state survives: the pin and UKIs must follow the restored archive.
+        self.assertEqual(st["rebind"], {"digest": self.old.strip()[len("sha256:"):]})
+        self.secboot.fail_hook(None)
+        st = awf.resume_rebind(self.esp, st, self.state, self.out.append)
+        self.assertNotIn("rebind", st)
+        self.assertEqual(self.secboot.pinned(), self.old)
+        self.assertEqual(self.secboot.hooks()[-2:], [f"hook add {KVER}", f"hook add {KVER2}"])
 
     def test_unconfigured_secure_boot_or_another_esp_is_left_alone(self):
         self.secboot.status(esp=str(self.esp), present=False)
@@ -1051,6 +1103,27 @@ class MainTest(Case):
         self.assertEqual(archive_pin(self.esp), old)
         self.assertEqual(secboot.pinned(), old)
         self.assertEqual(secboot.hooks(), [f"hook add {KVER}"] * 2)
+
+    def test_boot_finishes_an_unfinished_rebind_first(self):
+        secboot = FakeSecboot(self, self.esp)
+        secboot.status(esp=str(self.esp), kernels=(KVER, KVER2))
+        secboot.fail_hook(KVER2)
+        self.assertEqual(self.run_main("update"), 1)
+        self.assertIn("rebind", awf.read_state())
+        # Still failing at boot: say so, and change nothing else.
+        verify = awf.verify
+        awf.verify = lambda *a, **k: self.fail("the boot check ran before the rebind finished")
+        try:
+            self.assertEqual(self.run_main("boot"), 1)
+        finally:
+            awf.verify = verify
+        self.assertIn("rebind", awf.read_state())
+        secboot.fail_hook(None)
+        self.assertEqual(self.run_main("boot"), 0)
+        st = awf.read_state()
+        self.assertNotIn("rebind", st)
+        self.assertEqual(st["pending"]["boot_id"], awf.boot_id(), "checked at the next boot")
+        self.assertEqual(secboot.pinned(), archive_pin(self.esp))
 
     def staged_new(self):
         raw = self.root / "raw-new"

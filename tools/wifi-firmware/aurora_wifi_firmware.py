@@ -1161,6 +1161,42 @@ def rebind_secure_boot(esp, digest, out=print, run=subprocess.run):
                           f"vendor firmware until 'aurora-secboot hook add {kver}' succeeds")
 
 
+# A change of the ESP's archive and the pin and UKIs that must follow it are
+# several writes, and any of them can fail or be cut off by a power loss. The
+# state's "rebind" entry names the archive (its digest, or null for one
+# nothing checked) that the pin and every UKI must name. It is written in the
+# same state write that records the change, before the first pin or UKI
+# write, and removed only once all of them name that archive. Until then
+# every boot and update finishes it first (resume_rebind). A signed boot
+# with a stale UKI still boots: its initrd only refuses the archive, so the
+# radios stay down until the rebind is finished or the boot check reverts.
+
+def bind(esp, digest, state_dir=None, out=print, run=subprocess.run):
+    """rebind_secure_boot, then clear the "rebind" entry that the caller
+    wrote with its change. On failure the entry stays for the next run."""
+    rebind_secure_boot(esp, digest, out, run)
+    st = read_state(state_dir)
+    if "rebind" in st:
+        del st["rebind"]
+        write_state(st, state_dir)
+
+
+def resume_rebind(esp, state, state_dir=None, out=print, run=subprocess.run):
+    """Finish an interrupted or failed rebind before anything else. A boot
+    check still pending starts again at the next boot, since this boot may
+    have used a UKI that named the previous archive. Returns the state."""
+    entry = state.get("rebind")
+    if not isinstance(entry, dict):
+        return state
+    out("Finishing the secure boot pin and UKIs of the last radio firmware change")
+    bind(esp, entry.get("digest"), state_dir, out, run)
+    state = read_state(state_dir)
+    if state.get("pending"):
+        state["pending"]["boot_id"] = boot_id()
+        write_state(state, state_dir)
+    return state
+
+
 # ---------------------------------------------------------------- state
 
 def read_state(state_dir=None):
@@ -1338,10 +1374,11 @@ def update(esp, macos=None, board=None, dry_run=False, backup_root=None,
                      "volume": macos.volume.name, "result": "updated", "tool": tool_digest(),
                      "parts": [part.key for part in parts],
                      "pending": {"backup": str(backup), "expect": expect, "probes": required,
-                                 "parts": [part.key for part in parts], "boot_id": boot_id()}},
+                                 "parts": [part.key for part in parts], "boot_id": boot_id()},
+                     "rebind": {"digest": built}},
                     state_dir)
         prune_backups(backup_root)
-        rebind_secure_boot(esp, built, out)
+        bind(esp, built, state_dir, out)
         out(f"Done: macOS {macos.build}'s radio firmware is on the ESP and loads at the next boot. "
             f"The previous files are in {backup}.")
         return "updated"
@@ -1482,8 +1519,9 @@ def verify(state, esp, out=print, log_text=None, wait=VERIFY_WAIT, sleep=time.sl
     state["result"] = "reverted"
     state["refused_build"] = state.get("build")
     state["refused_version"] = state.get("version")
+    state["rebind"] = {"digest": restored}
     write_state(state, state_dir)
-    rebind_secure_boot(esp, restored, out)
+    bind(esp, restored, state_dir, out)
     return "reverted"
 
 
@@ -1630,10 +1668,13 @@ def main(argv=None):
                 # `update` (or a newer macOS) brings it back.
                 st = read_state()
                 write_state(dict(st, result="reverted by hand", pending=None,
-                                 refused_build=st.get("build"), refused_version=st.get("version")))
-                rebind_secure_boot(esp, restored)
+                                 refused_build=st.get("build"), refused_version=st.get("version"),
+                                 rebind={"digest": restored}))
+                bind(esp, restored)
                 return 0
             state = read_state()
+            if a.cmd in ("boot", "update"):
+                state = resume_rebind(esp, state)
             if a.cmd == "boot":
                 if verify(state, esp) == "waiting":
                     return 0

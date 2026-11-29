@@ -1232,11 +1232,13 @@ def resume_rebind(esp, state, state_dir=None, out=print, run=subprocess.run):
     # if the write that should have recorded it never happened.
     if made and isinstance(entry.get("done"), dict):
         apply_fields(state, entry["done"])
-    state.pop("rebind", None)
-    write_state(state, state_dir)
+    # One write: clearing the retry record and restarting the boot check
+    # must land together, or an interruption between two writes would let
+    # this boot (which may have used the stale UKI) pass the check.
     if state.get("pending"):
         state["pending"]["boot_id"] = boot_id()
-        write_state(state, state_dir)
+    state.pop("rebind", None)
+    write_state(state, state_dir)
     return state
 
 

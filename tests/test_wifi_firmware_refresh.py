@@ -817,6 +817,29 @@ class SecureBootTest(Case):
         self.assertEqual(self.secboot.pinned(), new)
         self.assertEqual(self.secboot.hooks()[-2:], [f"hook add {KVER}", f"hook add {KVER2}"])
 
+    def test_finishing_a_rebind_commits_the_boot_check_with_it(self):
+        self.secboot.status(esp=str(self.esp), kernels=(KVER, KVER2))
+        self.secboot.fail_hook(KVER2)
+        with self.assertRaises(awf.Unbound):
+            self.update(self.esp, self.macos(wifi_tree("new")))
+        st = awf.read_state(self.state)
+        st["pending"]["boot_id"] = "an earlier boot"
+        awf.write_state(st, self.state)
+        self.secboot.fail_hook(None)
+        writes = []
+        real = awf.write_state
+        def record(state, state_dir=None):
+            writes.append(json.loads(json.dumps(state)))
+            real(state, state_dir)
+        with mock.patch.object(awf, "boot_id", return_value="the boot that finished it"), \
+                mock.patch.object(awf, "write_state", side_effect=record):
+            awf.resume_rebind(self.esp, awf.read_state(self.state), self.state, self.out.append)
+        # No write leaves the record cleared with the earlier boot still named.
+        for w in writes:
+            if "rebind" not in w and w.get("pending"):
+                self.assertEqual(w["pending"]["boot_id"], "the boot that finished it")
+        self.assertEqual(len(writes), 1, "cleared and restarted in one durable write")
+
     def test_a_failed_rollback_rebind_is_retried_until_it_succeeds(self):
         self.secboot.status(esp=str(self.esp), kernels=(KVER, KVER2))
         st, backup = self.changed()

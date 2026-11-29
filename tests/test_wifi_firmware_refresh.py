@@ -798,8 +798,8 @@ class SecureBootTest(Case):
         new = archive_pin(self.esp)
         st = awf.read_state(self.state)
         # Not complete: the entry names the archive the pin and UKIs must follow.
-        self.assertEqual(st["rebind"], {"digest": new.strip()[len("sha256:"):],
-                                        "previous": self.old.strip()[len("sha256:"):]})
+        self.assertEqual((st["rebind"]["digest"], st["rebind"]["previous"]),
+                         (new.strip()[len("sha256:"):], self.old.strip()[len("sha256:"):]))
         self.assertEqual(st["result"], "updated")
         self.assertIn("pending", st)
         self.assertEqual(self.secboot.hooks(), [f"hook add {KVER}", f"hook add {KVER2}"])
@@ -868,10 +868,52 @@ class SecureBootTest(Case):
         new = archive_pin(self.esp)
         self.assertNotEqual(new, self.old)
         self.assertEqual(self.secboot.pinned(), self.old, "nothing pinned yet")
-        st = awf.resume_rebind(self.esp, awf.read_state(self.state), self.state, self.out.append)
+        self.assertNotIn("pending", awf.read_state(self.state), "the change was never recorded")
+        with mock.patch.object(awf, "boot_id", return_value="the boot that resumed"):
+            st = awf.resume_rebind(self.esp, awf.read_state(self.state), self.state, self.out.append)
         self.assertNotIn("rebind", st)
         self.assertEqual(self.secboot.pinned(), new)
         self.assertEqual(self.secboot.hooks(), [f"hook add {KVER}"])
+        # The change is recorded as if the write had happened: its boot check
+        # runs at the next boot and can put the backup back.
+        self.assertEqual(st["result"], "updated")
+        pend = st["pending"]
+        self.assertEqual(pend["boot_id"], "the boot that resumed")
+        self.assertEqual(archive_pin(pathlib.Path(pend["backup"])), self.old)
+        self.assertTrue(pend["expect"])
+        self.assertEqual(st, awf.read_state(self.state))
+        pend["boot_id"] = "an earlier boot"
+        self.assertEqual(self.dead_boot(st), "reverted")
+        self.assertEqual(archive_pin(self.esp), self.old)
+        self.assertEqual(self.secboot.pinned(), self.old)
+
+    def test_a_revert_whose_state_write_was_cut_off_is_recorded(self):
+        st, backup = self.changed()
+        real = awf.write_state
+        calls = []
+
+        def cut(state, state_dir=None):
+            calls.append(1)
+            if len(calls) == 2:     # 1: the intent; 2: the revert's record
+                raise OSError("power lost")
+            real(state, state_dir)
+        with mock.patch.object(awf, "write_state", cut), self.assertRaises(OSError):
+            self.dead_boot(st)
+        self.assertEqual(archive_pin(self.esp), self.old, "the previous files are back")
+        self.assertIn("pending", awf.read_state(self.state))
+        st = awf.resume_rebind(self.esp, awf.read_state(self.state), self.state, self.out.append)
+        self.assertNotIn("pending", st, "no boot check for files that are gone")
+        self.assertEqual(st["result"], "reverted")
+        self.assertEqual(st["refused_build"], "25C56")
+        self.assertEqual(self.secboot.pinned(), self.old)
+        self.assertEqual(self.secboot.hooks()[-1], f"hook add {KVER}")
+
+    def test_the_state_file_is_synced(self):
+        synced = []
+        real = os.fsync
+        with mock.patch.object(awf.os, "fsync", side_effect=lambda fd: synced.append(fd) or real(fd)):
+            awf.write_state({"x": 1}, self.state)
+        self.assertGreaterEqual(len(synced), 2, "the file and its directory")
 
     def test_a_swap_that_failed_binds_the_previous_archive(self):
         def boom(*a, **k):

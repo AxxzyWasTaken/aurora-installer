@@ -1181,13 +1181,24 @@ def esp_archive(esp):
         return None
 
 
-def intend_rebind(esp, digest, state_dir=None):
+def intend_rebind(esp, digest, state_dir=None, done=None):
     """Record, before the ESP changes, that the pin and UKIs must follow the
     archive with this digest (or the one the ESP holds now, if the change
-    does not happen)."""
+    does not happen). done: the state fields the change records once the
+    ESP holds it (None removes a field), so a run that finds the change made
+    but not recorded can record it (resume_rebind)."""
     st = read_state(state_dir)
-    st["rebind"] = {"digest": digest, "previous": esp_archive(esp)}
+    st["rebind"] = {"digest": digest, "previous": esp_archive(esp), "done": done or {}}
     write_state(st, state_dir)
+
+
+def apply_fields(state, fields):
+    for k, v in fields.items():
+        if v is None:
+            state.pop(k, None)
+        else:
+            state[k] = v
+    return state
 
 
 def bind(esp, digest, state_dir=None, out=print, run=subprocess.run):
@@ -1212,10 +1223,17 @@ def resume_rebind(esp, state, state_dir=None, out=print, run=subprocess.run):
     # The change may not have happened (a failed swap): then the ESP still
     # holds the previous archive, and that is the one to bind.
     on_esp = esp_archive(esp)
-    if on_esp is not None and on_esp != digest and on_esp == entry.get("previous"):
+    made = not (on_esp is not None and on_esp != digest and on_esp == entry.get("previous"))
+    if not made:
         digest = on_esp
-    bind(esp, digest, state_dir, out, run)
+    rebind_secure_boot(esp, digest, out, run)
     state = read_state(state_dir)
+    # The change made it to the ESP: make sure the state records it, even
+    # if the write that should have recorded it never happened.
+    if made and isinstance(entry.get("done"), dict):
+        apply_fields(state, entry["done"])
+    state.pop("rebind", None)
+    write_state(state, state_dir)
     if state.get("pending"):
         state["pending"]["boot_id"] = boot_id()
         write_state(state, state_dir)
@@ -1235,8 +1253,18 @@ def write_state(state, state_dir=None):
     d = pathlib.Path(state_dir or STATE_DIR)
     d.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = d / "state.json.tmp"
-    tmp.write_text(json.dumps(state, indent=1, sort_keys=True) + "\n")
+    # Durable before it counts: the record of a change to the ESP must
+    # survive a power loss that the ESP change itself survives.
+    with open(tmp, "w") as f:
+        f.write(json.dumps(state, indent=1, sort_keys=True) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, d / "state.json")
+    fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def prune_backups(backup_root, keep=KEEP_BACKUPS):
@@ -1390,19 +1418,18 @@ def update(esp, macos=None, board=None, dry_run=False, backup_root=None,
             (backup / SECBOOT_PIN).write_text(pin + "\n")
         out(f"Backed up the ESP files to {backup}")
         pairs = ([] if raw_same else [(new_fw, all_fw)]) + [(staged, vendorfw)]
-        intend_rebind(esp, built, state_dir)
-        commit(esp, pairs, backup, swap)
         expect = {}
         for part in parts:
             expect.update(part.expect(files))
-        write_state({"build": macos.build, "version": macos.version, "board": macos.board,
-                     "device": macos.device,
-                     "volume": macos.volume.name, "result": "updated", "tool": tool_digest(),
-                     "parts": [part.key for part in parts],
-                     "pending": {"backup": str(backup), "expect": expect, "probes": required,
-                                 "parts": [part.key for part in parts], "boot_id": boot_id()},
-                     "rebind": read_state(state_dir).get("rebind")},
-                    state_dir)
+        record = {"build": macos.build, "version": macos.version, "board": macos.board,
+                  "device": macos.device,
+                  "volume": macos.volume.name, "result": "updated", "tool": tool_digest(),
+                  "parts": [part.key for part in parts],
+                  "pending": {"backup": str(backup), "expect": expect, "probes": required,
+                              "parts": [part.key for part in parts], "boot_id": boot_id()}}
+        intend_rebind(esp, built, state_dir, done=record)
+        commit(esp, pairs, backup, swap)
+        write_state(dict(record, rebind=read_state(state_dir).get("rebind")), state_dir)
         prune_backups(backup_root)
         bind(esp, built, state_dir, out)
         out(f"Done: macOS {macos.build}'s radio firmware is on the ESP and loads at the next boot. "
@@ -1540,13 +1567,12 @@ def verify(state, esp, out=print, log_text=None, wait=VERIFY_WAIT, sleep=time.sl
            "the unpacked firmware is not the one put on the ESP" if got != expect else
            f"{', '.join(down)} did not come up within {wait} s")
     out(f"The new radio firmware did not come up ({why}); putting the previous files back.")
+    done = {"pending": None, "result": "reverted", "refused_build": state.get("build"),
+            "refused_version": state.get("version")}
     restored = revert(esp, pathlib.Path(pend["backup"]), out=out, swap=swap,
-                      intend=lambda d: intend_rebind(esp, d, state_dir))
+                      intend=lambda d: intend_rebind(esp, d, state_dir, done=done))
     state["rebind"] = read_state(state_dir).get("rebind")
-    state.pop("pending", None)
-    state["result"] = "reverted"
-    state["refused_build"] = state.get("build")
-    state["refused_version"] = state.get("version")
+    apply_fields(state, done)
     write_state(state, state_dir)
     bind(esp, restored, state_dir, out)
     return "reverted"
@@ -1694,12 +1720,13 @@ def main(argv=None):
                 status(esp, board)
                 return 0
             if a.cmd == "revert":
-                restored = revert(esp, intend=lambda d: intend_rebind(esp, d))
                 # The boot unit leaves this macOS build alone from now on;
                 # `update` (or a newer macOS) brings it back.
                 st = read_state()
-                write_state(dict(st, result="reverted by hand", pending=None,
-                                 refused_build=st.get("build"), refused_version=st.get("version")))
+                done = {"result": "reverted by hand", "pending": None,
+                        "refused_build": st.get("build"), "refused_version": st.get("version")}
+                restored = revert(esp, intend=lambda d: intend_rebind(esp, d, done=done))
+                write_state(apply_fields(read_state(), done))
                 bind(esp, restored)
                 return 0
             state = read_state()

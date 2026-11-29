@@ -1164,12 +1164,31 @@ def rebind_secure_boot(esp, digest, out=print, run=subprocess.run):
 # A change of the ESP's archive and the pin and UKIs that must follow it are
 # several writes, and any of them can fail or be cut off by a power loss. The
 # state's "rebind" entry names the archive (its digest, or null for one
-# nothing checked) that the pin and every UKI must name. It is written in the
-# same state write that records the change, before the first pin or UKI
-# write, and removed only once all of them name that archive. Until then
-# every boot and update finishes it first (resume_rebind). A signed boot
+# nothing checked) that the pin and every UKI must name, and the archive the
+# ESP held before ("previous"). It is written before the ESP changes
+# (intend_rebind), so a failed or cut-off swap or state write still leaves
+# it, and removed only once the pin and every UKI name the archive the ESP
+# holds. Until then every boot and update finishes it first (resume_rebind),
+# binding whichever of the two archives the ESP actually holds. A signed boot
 # with a stale UKI still boots: its initrd only refuses the archive, so the
 # radios stay down until the rebind is finished or the boot check reverts.
+
+def esp_archive(esp):
+    """The digest of the ESP's vendorfw/firmware.cpio, or None."""
+    try:
+        return file_sha256(pathlib.Path(esp) / "vendorfw" / "firmware.cpio")
+    except OSError:
+        return None
+
+
+def intend_rebind(esp, digest, state_dir=None):
+    """Record, before the ESP changes, that the pin and UKIs must follow the
+    archive with this digest (or the one the ESP holds now, if the change
+    does not happen)."""
+    st = read_state(state_dir)
+    st["rebind"] = {"digest": digest, "previous": esp_archive(esp)}
+    write_state(st, state_dir)
+
 
 def bind(esp, digest, state_dir=None, out=print, run=subprocess.run):
     """rebind_secure_boot, then clear the "rebind" entry that the caller
@@ -1189,7 +1208,13 @@ def resume_rebind(esp, state, state_dir=None, out=print, run=subprocess.run):
     if not isinstance(entry, dict):
         return state
     out("Finishing the secure boot pin and UKIs of the last radio firmware change")
-    bind(esp, entry.get("digest"), state_dir, out, run)
+    digest = entry.get("digest")
+    # The change may not have happened (a failed swap): then the ESP still
+    # holds the previous archive, and that is the one to bind.
+    on_esp = esp_archive(esp)
+    if on_esp is not None and on_esp != digest and on_esp == entry.get("previous"):
+        digest = on_esp
+    bind(esp, digest, state_dir, out, run)
     state = read_state(state_dir)
     if state.get("pending"):
         state["pending"]["boot_id"] = boot_id()
@@ -1365,6 +1390,7 @@ def update(esp, macos=None, board=None, dry_run=False, backup_root=None,
             (backup / SECBOOT_PIN).write_text(pin + "\n")
         out(f"Backed up the ESP files to {backup}")
         pairs = ([] if raw_same else [(new_fw, all_fw)]) + [(staged, vendorfw)]
+        intend_rebind(esp, built, state_dir)
         commit(esp, pairs, backup, swap)
         expect = {}
         for part in parts:
@@ -1375,7 +1401,7 @@ def update(esp, macos=None, board=None, dry_run=False, backup_root=None,
                      "parts": [part.key for part in parts],
                      "pending": {"backup": str(backup), "expect": expect, "probes": required,
                                  "parts": [part.key for part in parts], "boot_id": boot_id()},
-                     "rebind": {"digest": built}},
+                     "rebind": read_state(state_dir).get("rebind")},
                     state_dir)
         prune_backups(backup_root)
         bind(esp, built, state_dir, out)
@@ -1514,18 +1540,21 @@ def verify(state, esp, out=print, log_text=None, wait=VERIFY_WAIT, sleep=time.sl
            "the unpacked firmware is not the one put on the ESP" if got != expect else
            f"{', '.join(down)} did not come up within {wait} s")
     out(f"The new radio firmware did not come up ({why}); putting the previous files back.")
-    restored = revert(esp, pathlib.Path(pend["backup"]), out=out, swap=swap)
+    restored = revert(esp, pathlib.Path(pend["backup"]), out=out, swap=swap,
+                      intend=lambda d: intend_rebind(esp, d, state_dir))
+    state["rebind"] = read_state(state_dir).get("rebind")
     state.pop("pending", None)
     state["result"] = "reverted"
     state["refused_build"] = state.get("build")
     state["refused_version"] = state.get("version")
-    state["rebind"] = {"digest": restored}
     write_state(state, state_dir)
     bind(esp, restored, state_dir, out)
     return "reverted"
 
 
-def revert(esp, backup=None, out=print, swap=exchange, backup_root=None):
+def revert(esp, backup=None, out=print, swap=exchange, backup_root=None, intend=None):
+    """Put a backup's files back; returns the restored archive's checked
+    digest, or None. intend(digest) runs before the ESP changes."""
     backup_root = backup_root or BACKUP_ROOT
     esp = pathlib.Path(esp)
     if backup is None:
@@ -1547,6 +1576,8 @@ def revert(esp, backup=None, out=print, swap=exchange, backup_root=None):
     if (backup / SECBOOT_PIN).is_file():
         restored = check_vendorfw(backup / "vendorfw", (backup / SECBOOT_PIN).read_text().strip())
     pairs.append((backup / "vendorfw", esp / "vendorfw"))
+    if intend:
+        intend(restored)
     commit(esp, pairs, backup, swap)
     out(f"Restored the ESP's radio firmware files from {backup}; they load at the next boot.")
     return restored
@@ -1663,13 +1694,12 @@ def main(argv=None):
                 status(esp, board)
                 return 0
             if a.cmd == "revert":
-                restored = revert(esp)
+                restored = revert(esp, intend=lambda d: intend_rebind(esp, d))
                 # The boot unit leaves this macOS build alone from now on;
                 # `update` (or a newer macOS) brings it back.
                 st = read_state()
                 write_state(dict(st, result="reverted by hand", pending=None,
-                                 refused_build=st.get("build"), refused_version=st.get("version"),
-                                 rebind={"digest": restored}))
+                                 refused_build=st.get("build"), refused_version=st.get("version")))
                 bind(esp, restored)
                 return 0
             state = read_state()

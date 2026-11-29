@@ -208,8 +208,9 @@ class Case(unittest.TestCase):
     def update(self, esp, macos, **kw):
         kw.setdefault("probe", lambda name, text: False)
         kw.setdefault("log_text", "")
+        kw.setdefault("swap", lambda a, b: False)
         return awf.update(esp, macos, BOARD, backup_root=self.backups, state_dir=self.state,
-                          out=self.out.append, swap=lambda a, b: False, **kw)
+                          out=self.out.append, **kw)
 
     def manifest(self, esp):
         return awf.parse_manifest((esp / "vendorfw" / "manifest.txt").read_text("ascii"))
@@ -797,7 +798,8 @@ class SecureBootTest(Case):
         new = archive_pin(self.esp)
         st = awf.read_state(self.state)
         # Not complete: the entry names the archive the pin and UKIs must follow.
-        self.assertEqual(st["rebind"], {"digest": new.strip()[len("sha256:"):]})
+        self.assertEqual(st["rebind"], {"digest": new.strip()[len("sha256:"):],
+                                        "previous": self.old.strip()[len("sha256:"):]})
         self.assertEqual(st["result"], "updated")
         self.assertIn("pending", st)
         self.assertEqual(self.secboot.hooks(), [f"hook add {KVER}", f"hook add {KVER2}"])
@@ -827,12 +829,60 @@ class SecureBootTest(Case):
         self.assertEqual(st["result"], "reverted")
         self.assertNotIn("pending", st)
         # The retry state survives: the pin and UKIs must follow the restored archive.
-        self.assertEqual(st["rebind"], {"digest": self.old.strip()[len("sha256:"):]})
+        self.assertEqual(st["rebind"]["digest"], self.old.strip()[len("sha256:"):])
         self.secboot.fail_hook(None)
         st = awf.resume_rebind(self.esp, st, self.state, self.out.append)
         self.assertNotIn("rebind", st)
         self.assertEqual(self.secboot.pinned(), self.old)
         self.assertEqual(self.secboot.hooks()[-2:], [f"hook add {KVER}", f"hook add {KVER2}"])
+
+    def test_the_intent_is_recorded_before_the_esp_changes(self):
+        seen = []
+        swap = lambda a, b: seen.append(awf.read_state(self.state).get("rebind")) or False
+        self.assertEqual(self.update(self.esp, self.macos(wifi_tree("new")), swap=swap), "updated")
+        new = archive_pin(self.esp).strip()[len("sha256:"):]
+        self.assertTrue(seen)
+        self.assertTrue(all(r and r["digest"] == new and r["previous"] == self.old.strip()[7:] for r in seen))
+        # The boot check's revert, too.
+        st = awf.read_state(self.state)
+        st["pending"]["boot_id"] = "an earlier boot"
+        seen.clear()
+        awf.verify(st, self.esp, out=self.out.append, log_text="", wait=0,
+                   unpacked_sha=lambda n: st["pending"]["expect"][n], state_dir=self.state, swap=swap)
+        self.assertTrue(seen)
+        self.assertTrue(all(r and r["digest"] == self.old.strip()[7:] and r["previous"] == new for r in seen))
+
+    def test_a_state_write_cut_off_after_the_swap_is_reconciled(self):
+        # The ESP holds the new archive, but the state write that records the
+        # change never happened: the intent written before the swap remains.
+        real = awf.write_state
+        calls = []
+
+        def cut(state, state_dir=None):
+            calls.append(1)
+            if len(calls) == 2:     # 1: the intent; 2: the change's record
+                raise OSError("power lost")
+            real(state, state_dir)
+        with mock.patch.object(awf, "write_state", cut), self.assertRaises(OSError):
+            self.update(self.esp, self.macos(wifi_tree("new")))
+        new = archive_pin(self.esp)
+        self.assertNotEqual(new, self.old)
+        self.assertEqual(self.secboot.pinned(), self.old, "nothing pinned yet")
+        st = awf.resume_rebind(self.esp, awf.read_state(self.state), self.state, self.out.append)
+        self.assertNotIn("rebind", st)
+        self.assertEqual(self.secboot.pinned(), new)
+        self.assertEqual(self.secboot.hooks(), [f"hook add {KVER}"])
+
+    def test_a_swap_that_failed_binds_the_previous_archive(self):
+        def boom(*a, **k):
+            raise OSError("ESP write failed")
+        with mock.patch.object(awf, "commit", boom), self.assertRaises(OSError):
+            self.update(self.esp, self.macos(wifi_tree("new")))
+        self.assertEqual(archive_pin(self.esp), self.old)
+        self.assertIn("rebind", awf.read_state(self.state))
+        st = awf.resume_rebind(self.esp, awf.read_state(self.state), self.state, self.out.append)
+        self.assertNotIn("rebind", st)
+        self.assertEqual(self.secboot.pinned(), self.old)
 
     def test_unconfigured_secure_boot_or_another_esp_is_left_alone(self):
         self.secboot.status(esp=str(self.esp), present=False)

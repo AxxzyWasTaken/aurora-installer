@@ -23,10 +23,16 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
   /// The stub stage's requirement depends only on this Mac and the release
   /// metadata, so a size change reuses it instead of reading the image again.
   private var stagingRequirements = [String: UInt64]()
+  /// The developer's macOS stub override for this session, resolved against
+  /// this Mac's policy entries when the session starts, or why it can't be.
+  private let stubOverride: StubOverrideChoice?
+  private let stubOverrideRefusal: String?
+  /// The override's warning is logged once per session, not per size change.
+  private var loggedStubOverrideWarning: String?
 
   init(
     selection: AuroraInstallationSelection = AuroraInstallationSelection(),
-    inspector: any NativeInstallerInspecting = NativeInstallerInspector(),
+    inspector: (any NativeInstallerInspecting)? = nil,
     inspectHost: @escaping @Sendable () throws -> AppleSiliconHostInspection = {
       try AppleSiliconHostInspector().inspect()
     },
@@ -35,29 +41,64 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
       await InstallerHelperSetup.probeDisplay()
     },
     recoveryAccountInspector: (@Sendable () async throws -> RecoveryAccountReply)? = nil,
-    stagingEstimate:
-      @escaping @Sendable (String, StagedInstallerArtifact) async throws -> UInt64 = {
-        try await NativeStubStagingEstimator().requiredFreeBytes(deviceIdentifier: $0, metadata: $1)
-      },
-    startupCheck: @escaping @Sendable (String, StagedInstallerArtifact) throws -> Void = {
-      try NativeStubStagingEstimator().refuseUnstartableMachO(deviceIdentifier: $0, metadata: $1)
-    },
+    stagingEstimate: (@Sendable (String, StagedInstallerArtifact) async throws -> UInt64)? = nil,
+    startupCheck: (@Sendable (String, StagedInstallerArtifact) throws -> Void)? = nil,
     macOSFreeBytes: @escaping @Sendable () throws -> UInt64 = {
       try MacOSStagingVolume.freeBytes()
-    }
+    },
+    stubVersion: String? = DeveloperMode.shared.requestedStubVersion
   ) {
-    self.stagingEstimate = stagingEstimate
-    self.startupCheck = startupCheck
+    let (stub, refusal) = Self.resolveStubOverride(stubVersion)
+    stubOverride = stub
+    stubOverrideRefusal = refusal
+    if let stagingEstimate {
+      self.stagingEstimate = stagingEstimate
+    } else {
+      let estimator = NativeStubStagingEstimator(stubOverride: stub)
+      self.stagingEstimate = { device, metadata in
+        try await estimator.requiredFreeBytes(deviceIdentifier: device, metadata: metadata)
+      }
+    }
+    if let startupCheck {
+      self.startupCheck = startupCheck
+    } else {
+      let estimator = NativeStubStagingEstimator(stubOverride: stub)
+      self.startupCheck = { device, metadata in
+        try estimator.refuseUnstartableMachO(deviceIdentifier: device, metadata: metadata)
+      }
+    }
     self.macOSFreeBytes = macOSFreeBytes
     self.selection = selection
-    self.inspector = inspector
+    self.inspector = inspector ?? NativeInstallerInspector(stubOverride: stub)
     self.inspectHost = inspectHost
     self.prefetch = prefetch
     self.helperProbe = helperProbe
     self.recoveryAccountInspector = recoveryAccountInspector
   }
 
+  /// A requested stub becomes one of this Mac's known policy entries, or a
+  /// refusal the plan shows. Nothing is made up for an unknown version.
+  static func resolveStubOverride(_ requested: String?) -> (StubOverrideChoice?, String?) {
+    guard let requested else { return (nil, nil) }
+    do {
+      let device = try AppleSiliconHostInspector().inspectIdentity().deviceIdentifier
+      return (try NativeStubOverride.resolve(requested, deviceIdentifier: device), nil)
+    } catch let refusal as NativeStubOverrideError {
+      return (nil, refusal.message)
+    } catch {
+      return (nil, "macOS stub \(requested) can’t be checked against this Mac’s policy (\(error)).")
+    }
+  }
+
   private func loadConfiguration() throws -> InstallerReleaseConfiguration {
+    try Self.releaseConfiguration(for: selection)
+  }
+
+  /// Every profile has its own descriptor, so its own signed catalog on each
+  /// channel: `Release/Profiles/<profile>/`.
+  static func releaseConfiguration(
+    for selection: AuroraInstallationSelection
+  ) throws -> InstallerReleaseConfiguration {
     guard let resources = Bundle.main.resourceURL else {
       throw AuroraProfileError.unavailable(selection.summary)
     }
@@ -68,7 +109,99 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
     }
     return try InstallerReleaseConfigurationLocator().load(from: directory)
   }
+
+  /// The channel the window shows for this selection; `nil` when the bundle
+  /// has no release descriptor for it. Every preparation resolves through the
+  /// same shared decision, so the window and the download cannot disagree.
+  static func releaseChannel(for selection: AuroraInstallationSelection) async -> ReleaseChannel? {
+    guard let configuration = try? releaseConfiguration(for: selection) else { return nil }
+    return await releaseChannel(configuration: configuration, selection: selection)
+  }
+
+  private func releaseChannel(configuration: InstallerReleaseConfiguration) async
+    -> ReleaseChannel
+  {
+    await Self.releaseChannel(configuration: configuration, selection: selection)
+  }
+
+  /// The choice made in the Release channel menu, or this launch's default
+  /// for a new installation: Edge where the profile's verified Edge catalog
+  /// admits this Mac and lists it as family-qualified, Nightly where it doesn't.
+  private static func releaseChannel(
+    configuration: InstallerReleaseConfiguration, selection: AuroraInstallationSelection
+  ) async -> ReleaseChannel {
+    await ReleaseChannelPreference().resolve(
+      configuration: configuration, profileID: selection.profileID,
+      checkEdge: edgeCheck(configuration: configuration, selection: selection))
+  }
+
+  /// The same read the channel menu's Edge entry makes, against the same
+  /// rollback floor.
+  private static func edgeCheck(
+    configuration: InstallerReleaseConfiguration, selection: AuroraInstallationSelection
+  ) -> ReleaseChannelPreference.EdgeCheck {
+    { deviceIdentifier in
+      let stateDirectory: URL
+      do {
+        stateDirectory = try installerWorkspace(
+          buildProfile: InstallerBuildProfile.current, selection: selection
+        ).state
+      } catch {
+        return EdgeCatalogCheck(availability: ReleaseChannelAvailability(checkError: error))
+      }
+      return await edgeCatalogCheck(
+        configuration: configuration, stateDirectory: stateDirectory,
+        deviceIdentifier: deviceIdentifier)
+    }
+  }
+
+  /// Edge's catalog read once: what it offers this Mac and whether this Mac is
+  /// family-qualified.
+  private static func edgeCatalogCheck(
+    configuration: InstallerReleaseConfiguration, stateDirectory: URL, deviceIdentifier: String
+  ) async -> EdgeCatalogCheck {
+    let previouslyAccepted: AcceptedCatalogIdentity?
+    do {
+      previouslyAccepted = try AcceptedCatalogIdentityStore(
+        directory: stateDirectory,
+        channel: .edge
+      ).load()
+    } catch {
+      return EdgeCatalogCheck(availability: ReleaseChannelAvailability(checkError: error))
+    }
+    return await InstallerReleaseAssetCoordinator().edgeCheck(
+      configuration: configuration,
+      deviceIdentifier: deviceIdentifier,
+      validationTime: Date(),
+      previouslyAcceptedCatalog: previouslyAccepted
+    )
+  }
+
+  /// Reads one channel's signed catalog for this Mac. Rollback state that
+  /// cannot be read counts as unverifiable rather than skipping the check.
+  private static func availability(
+    of channel: ReleaseChannel, configuration: InstallerReleaseConfiguration,
+    stateDirectory: URL, deviceIdentifier: String
+  ) async -> ReleaseChannelAvailability {
+    let previouslyAccepted: AcceptedCatalogIdentity?
+    do {
+      previouslyAccepted = try AcceptedCatalogIdentityStore(
+        directory: stateDirectory,
+        channel: channel
+      ).load()
+    } catch {
+      return ReleaseChannelAvailability(checkError: error)
+    }
+    return await InstallerReleaseAssetCoordinator().availability(
+      configuration: configuration,
+      channel: channel,
+      deviceIdentifier: deviceIdentifier,
+      validationTime: Date(),
+      previouslyAcceptedCatalog: previouslyAccepted
+    )
+  }
   private var hostInspection: AppleSiliconHostInspection?
+  private var knownInstallations = [NativeKnownInstallation]()
   private var engineInspection: ValidatedEngineTranscript?
   private var engineInspectionTranscript: Data?
   private var engineInspectionFailure: String?
@@ -240,6 +373,7 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
 
     lock.withLock {
       hostInspection = host
+      self.knownInstallations = knownInstallations
       engineInspection = engine
       engineInspectionTranscript = transcript
       engineInspectionFailure = engineFailure
@@ -274,8 +408,7 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
     else {
       return nil
     }
-    let channel = ReleaseChannelPreference().resolve(
-      configuration: configuration, profileID: selection.profileID)
+    let channel = await releaseChannel(configuration: configuration)
     // Unreadable or unsafe rollback state shows no list rather than skipping
     // the rollback check.
     let previouslyAccepted: AcceptedCatalogIdentity?
@@ -295,17 +428,25 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
     )
   }
 
-  /// Every channel's catalog, checked side by side for this Mac. A channel
-  /// whose rollback state cannot be read counts as unverifiable rather than
-  /// skipping the rollback check.
   func channelAvailability() async -> [ReleaseChannel: ReleaseChannelAvailability] {
-    guard let host = lock.withLock({ hostInspection }) else { return [:] }
+    await channelReport().availability
+  }
+
+  /// Every channel's catalog, checked side by side for this Mac, each read
+  /// once: Edge's read also says whether this Mac is family-qualified. A
+  /// channel whose rollback state cannot be read counts as unverifiable rather
+  /// than skipping the rollback check.
+  func channelReport() async -> ReleaseChannelReport {
+    guard let host = lock.withLock({ hostInspection }) else {
+      return ReleaseChannelReport(availability: [:])
+    }
     let deviceIdentifier = host.identity.deviceIdentifier
     let everyChannelFailed = { (error: any Error) in
-      Dictionary(
-        uniqueKeysWithValues: ReleaseChannel.allCases.map {
-          ($0, ReleaseChannelAvailability(checkError: error))
-        })
+      ReleaseChannelReport(
+        availability: Dictionary(
+          uniqueKeysWithValues: ReleaseChannel.allCases.map {
+            ($0, ReleaseChannelAvailability(checkError: error))
+          }))
     }
     let configuration: InstallerReleaseConfiguration
     do {
@@ -320,37 +461,77 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
       return everyChannelFailed(error)
     }
     return await withTaskGroup(
-      of: (ReleaseChannel, ReleaseChannelAvailability).self
+      of: (ReleaseChannel, EdgeCatalogCheck).self
     ) { group in
       for channel in ReleaseChannel.allCases {
         group.addTask {
-          let previouslyAccepted: AcceptedCatalogIdentity?
-          do {
-            previouslyAccepted = try AcceptedCatalogIdentityStore(
-              directory: stateDirectory,
-              channel: channel
-            ).load()
-          } catch {
-            return (channel, ReleaseChannelAvailability(checkError: error))
+          guard channel != .edge else {
+            return (
+              channel,
+              await Self.edgeCatalogCheck(
+                configuration: configuration, stateDirectory: stateDirectory,
+                deviceIdentifier: deviceIdentifier)
+            )
           }
           return (
             channel,
-            await InstallerReleaseAssetCoordinator().availability(
-              configuration: configuration,
-              channel: channel,
-              deviceIdentifier: deviceIdentifier,
-              validationTime: Date(),
-              previouslyAcceptedCatalog: previouslyAccepted
-            )
+            EdgeCatalogCheck(
+              availability: await Self.availability(
+                of: channel, configuration: configuration, stateDirectory: stateDirectory,
+                deviceIdentifier: deviceIdentifier))
           )
         }
       }
-      var result = [ReleaseChannel: ReleaseChannelAvailability]()
-      for await (channel, availability) in group {
-        result[channel] = availability
+      var availability = [ReleaseChannel: ReleaseChannelAvailability]()
+      var edgeQualifiesThisMac = false
+      for await (channel, check) in group {
+        availability[channel] = check.availability
+        if channel == .edge { edgeQualifiesThisMac = check.qualifiesThisMac }
       }
-      return result
+      return ReleaseChannelReport(
+        availability: availability, edgeQualifiesThisMac: edgeQualifiesThisMac)
     }
+  }
+
+  // MARK: Existing installations
+
+  /// The installation a Reset or boot loader update acts on: the chosen one,
+  /// or the only one there is.
+  private func existingInstallation(sourceIdentifier: String?) -> NativeKnownInstallation? {
+    let known = lock.withLock { knownInstallations }.filter { !$0.partial }
+    if let sourceIdentifier { return known.first { $0.sourceIdentifier == sourceIdentifier } }
+    return known.count == 1 ? known.first : nil
+  }
+
+  func existingInstallationChannel(sourceIdentifier: String?) -> ReleaseChannel? {
+    guard let configuration = try? loadConfiguration() else { return nil }
+    return existingInstallationChannel(
+      configuration: configuration, sourceIdentifier: sourceIdentifier)
+  }
+
+  /// The channel recorded when this app installed it, else the descriptor
+  /// default; a Release channel menu choice wins. Never this launch's Edge
+  /// default, which is for new installations.
+  private func existingInstallationChannel(
+    configuration: InstallerReleaseConfiguration, sourceIdentifier: String?
+  ) -> ReleaseChannel {
+    var recorded: ReleaseChannel?
+    if let installation = existingInstallation(sourceIdentifier: sourceIdentifier),
+      let host = lock.withLock({ hostInspection })
+    {
+      do {
+        recorded = try Self.installationChannelStore().channel(
+          for: installation, storeIdentifier: host.storage.physicalStoreIdentifier)
+      } catch {
+        InstallerLog.error("The installation's recorded release channel couldn't be read: \(error)")
+      }
+    }
+    return ReleaseChannelPreference().resolve(
+      configuration: configuration, existingInstallationChannel: recorded)
+  }
+
+  static func installationChannelStore() throws -> InstallationChannelRecordStore {
+    InstallationChannelRecordStore(directory: try pendingJobStoreDirectory())
   }
 
   // MARK: Plan preparation
@@ -406,6 +587,10 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
     guard let host, hasTranscript else {
       throw InstallerAppError.inspectionRequired
     }
+    if let stubOverrideRefusal, !preservingStage1 {
+      InstallerLog.error(stubOverrideRefusal)
+      throw InstallerPlanPreparationError.stubOverrideRefused(stubOverrideRefusal)
+    }
     try await prefetch.waitForRetirement()
     try requirePreparation(generation)
 
@@ -413,8 +598,12 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
 
     let configuration = try loadConfiguration()
     let workspace = try installerWorkspace()
-    let channel = ReleaseChannelPreference().resolve(
-      configuration: configuration, profileID: selection.profileID)
+    // Reset and Update Boot Loader read the installation's own channel.
+    let channel =
+      preservingStage1
+      ? existingInstallationChannel(configuration: configuration, sourceIdentifier: preservedSource)
+      : await releaseChannel(configuration: configuration)
+    try requirePreparation(generation)
     InstallerLog.progress(
       "Fetching the signed release catalog for \(selection.profileID) on the "
         + "\(channel.rawValue) channel")
@@ -602,9 +791,15 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
           candidate: candidate,
           requestedLengthBytes: requestedLengthBytes,
           validationTime: validationTime,
-          previouslyAcceptedCatalog: previouslyAcceptedCatalog
+          previouslyAcceptedCatalog: previouslyAcceptedCatalog,
+          stubOverride: preservingStage1 ? nil : stubOverride
         )
       )
+    let stubWarning =
+      preservingStage1
+      ? nil
+      : stubOverrideWarning(
+        deviceIdentifier: host.identity.deviceIdentifier, metadata: release.assets.metadata)
 
     try lock.withLock {
       guard preparationGeneration == generation, !Task.isCancelled else {
@@ -615,17 +810,37 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
       releaseConfiguration = configuration
     }
 
-    return .plan(
-      Self.planDisplay(
-        review: prepared.review, host: freshHost, recommendation: recommendation,
-        reservedBytes: planningReserve,
-        geometry: geometry,
-        sourceName: signedInspection.diskLayout?.regions.first {
-          $0.identifier == prepared.review.plan.sourceIdentifier && $0.kind != .free
-        }?.name,
-        release:
-          "\(PlainLanguage.badge(for: channel)) · \(release.assets.payload.fileURL.lastPathComponent)"
-      ))
+    var display = Self.planDisplay(
+      review: prepared.review, host: freshHost, recommendation: recommendation,
+      reservedBytes: planningReserve,
+      geometry: geometry,
+      sourceName: signedInspection.diskLayout?.regions.first {
+        $0.identifier == prepared.review.plan.sourceIdentifier && $0.kind != .free
+      }?.name,
+      release:
+        "\(PlainLanguage.badge(for: channel)) · \(release.assets.payload.fileURL.lastPathComponent)"
+    )
+    display.stubOverrideNote = stubWarning
+    return .plan(display)
+  }
+
+  /// The override's one warning line, when it picks another entry than the
+  /// default would; logged once per session. The default may not fit this
+  /// Mac at all, which the line then says.
+  private func stubOverrideWarning(deviceIdentifier: String, metadata: StagedInstallerArtifact)
+    -> String?
+  {
+    guard let stubOverride else { return nil }
+    let standard = NativeStubOverride.defaultChoice(
+      deviceIdentifier: deviceIdentifier, metadata: metadata)
+    guard standard != stubOverride else { return nil }
+    let warning = NativeStubOverride.warning(chosen: stubOverride, default: standard)
+    let first = lock.withLock {
+      defer { loggedStubOverrideWarning = warning }
+      return loggedStubOverrideWarning != warning
+    }
+    if first { InstallerLog.progress(warning) }
+    return warning
   }
 
   private func stagingRequirement(
@@ -784,6 +999,11 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
   // MARK: Execution
 
   static func pendingJobStore() throws -> PendingInstallerJobStore {
+    PendingInstallerJobStore(directory: try pendingJobStoreDirectory())
+  }
+
+  /// This build profile's private Application Support folder.
+  private static func pendingJobStoreDirectory() throws -> URL {
     guard
       let support = FileManager.default.urls(
         for: .applicationSupportDirectory, in: .userDomainMask
@@ -795,7 +1015,7 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
       try FileManager.default.createDirectory(
         at: base, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     }
-    return PendingInstallerJobStore(directory: base)
+    return base
   }
 
   func hasPendingInstallation() throws -> Bool {
@@ -1025,6 +1245,17 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
       throw EngineXPCSubmissionError.engineFailed(notice)
     }
     InstallerLog.progress("The installation service finished: next \(progress.nextAction)")
+    if operation == .install, let installed = ReleaseChannel(rawValue: lane) {
+      // A later Reset or boot loader update of it reads this channel.
+      do {
+        try Self.installationChannelStore().record(
+          installed, storeIdentifier: host.storage.physicalStoreIdentifier,
+          offsetBytes: prepared.review.plan.offsetBytes,
+          lengthBytes: prepared.review.plan.lengthBytes)
+      } catch {
+        InstallerLog.error("The installation's release channel couldn't be recorded: \(error)")
+      }
+    }
     let installConf = jobContext.installConfHandoff ?? .notRecorded
     let handoffOperation: EngineHandoffOperation =
       operation == .retryRecoveryAuthorization ? .retryRecoveryAuthorization : .install
@@ -1384,6 +1615,12 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
   private func installerWorkspace() throws
     -> (staging: URL, scratch: URL, state: URL, handoff: URL)
   {
+    try Self.installerWorkspace(buildProfile: buildProfile, selection: selection)
+  }
+
+  private static func installerWorkspace(
+    buildProfile: InstallerBuildProfile, selection: AuroraInstallationSelection
+  ) throws -> (staging: URL, scratch: URL, state: URL, handoff: URL) {
     guard
       let applicationSupport = FileManager.default.urls(
         for: .applicationSupportDirectory,
@@ -1408,7 +1645,7 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
     return (staging, scratch, state, handoff)
   }
 
-  private func createPrivateDirectoryIfMissing(_ directory: URL) throws {
+  private static func createPrivateDirectoryIfMissing(_ directory: URL) throws {
     guard !FileManager.default.fileExists(atPath: directory.path) else {
       return
     }

@@ -286,7 +286,7 @@
     public init(stubOverride: StubOverrideChoice? = nil) {
       facts = { try .live() }
       boardID = { try NativeStubFilePlatform.live.boardID() }
-      open = { try await IPSWHTTPRangeReader.discover(url: $0) }
+      open = { try await FullInstallerArchive.stubSource($0) }
       self.stubOverride = stubOverride
     }
 

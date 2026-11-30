@@ -734,3 +734,13 @@ public enum FullInstallerArchive {
     return try await volume.file(assetFolder + "/" + archives[0].name)
   }
 }
+
+extension FullInstallerArchive {
+  /// A stub's source by URL: a restore image or update archive as it is, or
+  /// the update archive inside a full installer package.
+  public static func stubSource(_ url: URL) async throws -> any FirmwareRangeReading {
+    let reader = try await IPSWHTTPRangeReader.discover(url: url)
+    guard AppleFullInstallerCatalog.packageURL(url.absoluteString) != nil else { return reader }
+    return try await updateArchive(reader)
+  }
+}

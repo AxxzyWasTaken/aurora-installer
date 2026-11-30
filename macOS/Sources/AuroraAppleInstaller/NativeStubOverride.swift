@@ -1,4 +1,5 @@
 #if os(macOS)
+  import AuroraFirmware
   import Foundation
 
   /// A macOS stub picked instead of the default the policy chooses for this
@@ -15,11 +16,25 @@
     /// The macOS build, for example "25G83". Empty only for an entry whose
     /// source names no build (an update archive).
     public let build: String
+    /// Set only for a Custom stub the policy doesn't list: the full macOS
+    /// installer Apple's Software Update catalog serves for this Mac
+    /// (`https://swcdn.apple.com/.../InstallAssistant.pkg`). The engine
+    /// still requires its BuildManifest to carry this board and this build.
+    public let sourceURL: String?
 
-    public init(version: String, build: String) {
+    public init(version: String, build: String, sourceURL: String? = nil) {
       self.version = version
       self.build = build
+      self.sourceURL = sourceURL
     }
+
+    enum CodingKeys: String, CodingKey {
+      case version, build
+      case sourceURL = "source_url"
+    }
+
+    /// A Custom stub resolved from Apple's catalog rather than the policy.
+    public var isCustom: Bool { sourceURL != nil }
 
     public var id: String { version + " " + build }
     public var title: String { build.isEmpty ? "macOS \(version)" : "macOS \(version) (\(build))" }
@@ -32,7 +47,9 @@
     }
 
     var isWellFormed: Bool {
-      Self.isWellFormed(version, allowsEmpty: false) && Self.isWellFormed(build, allowsEmpty: true)
+      Self.isWellFormed(version, allowsEmpty: false)
+        && Self.isWellFormed(build, allowsEmpty: sourceURL == nil)
+        && (sourceURL.map { AppleFullInstallerCatalog.packageURL($0) != nil } ?? true)
     }
   }
 
@@ -46,6 +63,8 @@
     /// The entry is known for this Mac, but the signed release doesn't list
     /// its version as firmware for its images.
     case notInRelease(String)
+    /// Older than this Mac's chip and board can start at all.
+    case belowMinimum(requested: String, minimum: String)
 
     public var message: String {
       switch self {
@@ -59,6 +78,8 @@
           + "Name the build instead: \(builds.joined(separator: ", "))."
       case .notInRelease(let title):
         return "This release doesn’t list \(title) as firmware for this Mac."
+      case .belowMinimum(let requested, let minimum):
+        return "\(requested) can’t start this Mac: it needs macOS \(minimum) or later."
       }
     }
   }
@@ -153,6 +174,19 @@
       return own.first ?? byVersion[byVersion.count - 1]
     }
 
+    /// A Custom stub: the full macOS installer Apple's Software Update
+    /// catalog serves for this board under that version or build. Only for a
+    /// request the policy doesn't know; the chip and board minimum is checked
+    /// when the stub is chosen.
+    public static func customChoice(_ requested: String, deviceIdentifier: String) async throws
+      -> StubOverrideChoice
+    {
+      let found = try await AppleFullInstallerCatalog.resolve(
+        requested, deviceClass: String(deviceIdentifier.dropFirst(6)) + "ap")
+      return StubOverrideChoice(
+        version: found.version, build: found.build, sourceURL: found.packageURL.absoluteString)
+    }
+
     /// The stub this Mac gets with no override, for the release's signed
     /// metadata; `nil` when none fits this Mac.
     public static func defaultChoice(
@@ -165,6 +199,21 @@
           deviceIdentifier: deviceIdentifier, facts: facts, metadata: installation, policy: policy)
       else { return nil }
       return selection.stubChoice
+    }
+
+    /// Why an override may not start this Mac (its missed floors, or that a
+    /// Custom stub's floors aren't checked), for the amber warning.
+    public static func cautions(
+      for choice: StubOverrideChoice, deviceIdentifier: String, metadata: StagedInstallerArtifact
+    ) -> [String] {
+      guard let facts = try? NativeFirmwareSelection.Facts.live(),
+        let installation = try? NativeInstallationMetadata.authenticated(metadata),
+        let policy = try? NativeInspectionPolicy.sealed(),
+        let selection = try? NativeFirmwareSelection.choose(
+          deviceIdentifier: deviceIdentifier, facts: facts, metadata: installation,
+          policy: policy, stubOverride: choice)
+      else { return [] }
+      return selection.cautions
     }
 
     /// The one line the install log and the plan show while an override is

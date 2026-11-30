@@ -69,23 +69,24 @@
       XCTAssertEqual(picked.version, "26.6")
       XCTAssertTrue(picked.sourceURL.lastPathComponent.hasSuffix("_25G72_Restore.ipsw"))
       XCTAssertEqual(picked.stubBytes, 5_999_951_872)
-      // The entry's own minimums still apply: an older Neo is told to update.
-      XCTAssertThrowsError(
-        try choose(oldNeo, override: StubOverrideChoice(version: "26.6.2", build: "25G83"))
-      ) {
-        XCTAssertEqual(
-          $0 as? NativeFirmwareSelectionError, .macOSUpdateRequired(version: "26.6.2"))
-      }
+      XCTAssertEqual(picked.cautions, [])
+      // Warn before block: an older Neo below the entry's floors still gets
+      // the pick, with the missed floors as the amber warning.
+      let short = try choose(
+        oldNeo, override: StubOverrideChoice(version: "26.6.2", build: "25G83"))
+      XCTAssertEqual(short.version, "26.6.2")
+      XCTAssertEqual(short.cautions.count, 1)
+      XCTAssertTrue(short.cautions[0].contains("may not start"))
+      // Without an override the floors still choose for the owner.
+      XCTAssertEqual(try choose(oldNeo, override: nil).version, "26.6")
     }
 
     func testTheOverrideBypassesTheBoardListButNotTheFloors() throws {
       // 26B123 doesn't list the J700, but an override may still name it. Its
-      // own floors still apply: this Neo is told to update macOS first.
-      XCTAssertThrowsError(
-        try choose(neo, override: StubOverrideChoice(version: "27.2", build: "26B123"))
-      ) {
-        XCTAssertEqual($0 as? NativeFirmwareSelectionError, .macOSUpdateRequired(version: "27.2"))
-      }
+      // floors become a caution on this Neo, not a refusal.
+      let early = try choose(neo, override: StubOverrideChoice(version: "27.2", build: "26B123"))
+      XCTAssertEqual(early.pin?.build, "26B123")
+      XCTAssertEqual(early.cautions.count, 1)
       let current = NativeInspectionHardware(
         chipID: 0x8140, bootVersion: "mBoot-20457.41.3", macOSVersion: "27.2.1",
         recoveryVersion: "26.2.131.0.0,0")
@@ -100,6 +101,53 @@
         try choose(
           neo, supported: ["26.6"], override: StubOverrideChoice(version: "26.6.2", build: "25G83")
         ).version, "26.6.2")
+    }
+
+    func testACustomStubComesFromApplesCatalogWithItsBuildChecked() throws {
+      let url =
+        "https://swcdn.apple.com/content/downloads/57/06/142-52990-A_M5PDCSKEVA/"
+        + "zkg1s5t3ro2xe0lskvh7wyyc6cf37j4i4f/InstallAssistant.pkg"
+      let custom = StubOverrideChoice(version: "27.2.1", build: "26B131", sourceURL: url)
+      XCTAssertTrue(custom.isWellFormed)
+      XCTAssertTrue(custom.isCustom)
+      let picked = try choose(neo, override: custom)
+      XCTAssertEqual(picked.version, "27.2.1")
+      XCTAssertEqual(picked.sourceURL.absoluteString, url)
+      XCTAssertNil(picked.pin)
+      XCTAssertEqual(picked.expectedBuild, "26B131")
+      XCTAssertEqual(picked.cautions.count, 1)
+      XCTAssertEqual(NativeRestoreSourceLayout(sourceURL: picked.sourceURL), .updateArchive)
+      // Its manifest must name the requested build.
+      XCTAssertNoThrow(try picked.requirePinnedManifest(Data(), buildNumber: "26B131"))
+      XCTAssertThrowsError(try picked.requirePinnedManifest(Data(), buildNumber: "26B123"))
+      // Below the chip's minimum it provably can't start: refused.
+      XCTAssertThrowsError(
+        try choose(
+          neo, override: StubOverrideChoice(version: "15.7", build: "24G1", sourceURL: url))
+      ) {
+        guard case .stubOverride(.belowMinimum)? = $0 as? NativeFirmwareSelectionError else {
+          return XCTFail("\($0)")
+        }
+      }
+      // Only Apple's installer packages are a source.
+      for bad in [
+        "https://example.com/content/downloads/x/InstallAssistant.pkg",
+        "http://swcdn.apple.com/content/downloads/x/InstallAssistant.pkg",
+        "https://swcdn.apple.com/content/downloads/x/Other.pkg",
+        "https://swcdn.apple.com/content/downloads/x/InstallAssistant.pkg?x=1",
+      ] {
+        let choice = StubOverrideChoice(version: "27.2.1", build: "26B131", sourceURL: bad)
+        XCTAssertFalse(choice.isWellFormed, bad)
+        XCTAssertThrowsError(try choose(neo, override: choice), bad)
+      }
+      // The helper's request carries it as source_url.
+      let encoded = try JSONEncoder().encode(custom)
+      let object = try JSONSerialization.jsonObject(with: encoded) as? [String: String]
+      XCTAssertEqual(object?["source_url"], url)
+      XCTAssertEqual(try JSONDecoder().decode(StubOverrideChoice.self, from: encoded), custom)
+      let plain = try JSONDecoder().decode(
+        StubOverrideChoice.self, from: Data(#"{"version":"26.6","build":"25G72"}"#.utf8))
+      XCTAssertNil(plain.sourceURL)
     }
 
     func testAnUnknownOverrideOrOneBelowTheChipIsRefused() throws {

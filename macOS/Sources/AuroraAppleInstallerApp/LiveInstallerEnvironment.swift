@@ -13,20 +13,24 @@ import Foundation
 final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable {
   private let lock = NSLock()
   private let selection: AuroraInstallationSelection
-  private let inspector: any NativeInstallerInspecting
+  private let injectedInspector: (any NativeInstallerInspecting)?
   private let inspectHost: @Sendable () throws -> AppleSiliconHostInspection
   private let helperProbe: @Sendable () async -> HelperDisplay
   private let recoveryAccountInspector: (@Sendable () async throws -> RecoveryAccountReply)?
-  private let stagingEstimate: @Sendable (String, StagedInstallerArtifact) async throws -> UInt64
-  private let startupCheck: @Sendable (String, StagedInstallerArtifact) throws -> Void
+  private let injectedStagingEstimate:
+    (@Sendable (String, StagedInstallerArtifact) async throws -> UInt64)?
+  private let injectedStartupCheck: (@Sendable (String, StagedInstallerArtifact) throws -> Void)?
   private let macOSFreeBytes: @Sendable () throws -> UInt64
   /// The stub stage's requirement depends only on this Mac and the release
   /// metadata, so a size change reuses it instead of reading the image again.
   private var stagingRequirements = [String: UInt64]()
   /// The developer's macOS stub override for this session, resolved against
   /// this Mac's policy entries when the session starts, or why it can't be.
-  private let stubOverride: StubOverrideChoice?
-  private let stubOverrideRefusal: String?
+  /// A request the policy doesn't know waits in `customStubRequest` until
+  /// Apple's catalog is asked, before the Mac is inspected.
+  private var stubOverride: StubOverrideChoice?
+  private var stubOverrideRefusal: String?
+  private var customStubRequest: String?
   /// The override's warning is logged once per session, not per size change.
   private var loggedStubOverrideWarning: String?
 
@@ -48,28 +52,15 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
     },
     stubVersion: String? = DeveloperMode.shared.requestedStubVersion
   ) {
-    let (stub, refusal) = Self.resolveStubOverride(stubVersion)
-    stubOverride = stub
-    stubOverrideRefusal = refusal
-    if let stagingEstimate {
-      self.stagingEstimate = stagingEstimate
-    } else {
-      let estimator = NativeStubStagingEstimator(stubOverride: stub)
-      self.stagingEstimate = { device, metadata in
-        try await estimator.requiredFreeBytes(deviceIdentifier: device, metadata: metadata)
-      }
-    }
-    if let startupCheck {
-      self.startupCheck = startupCheck
-    } else {
-      let estimator = NativeStubStagingEstimator(stubOverride: stub)
-      self.startupCheck = { device, metadata in
-        try estimator.refuseUnstartableMachO(deviceIdentifier: device, metadata: metadata)
-      }
-    }
+    let resolution = Self.resolveStubOverride(stubVersion)
+    stubOverride = resolution.choice
+    stubOverrideRefusal = resolution.refusal
+    customStubRequest = resolution.custom
+    injectedStagingEstimate = stagingEstimate
+    injectedStartupCheck = startupCheck
     self.macOSFreeBytes = macOSFreeBytes
     self.selection = selection
-    self.inspector = inspector ?? NativeInstallerInspector(stubOverride: stub)
+    injectedInspector = inspector
     self.inspectHost = inspectHost
     self.prefetch = prefetch
     self.helperProbe = helperProbe
@@ -77,18 +68,69 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
   }
 
   /// A requested stub becomes one of the policy's entries this Mac's chip
-  /// can start (listed for this board or not), or a refusal the plan shows.
-  /// Nothing is made up for an unknown version.
-  static func resolveStubOverride(_ requested: String?) -> (StubOverrideChoice?, String?) {
-    guard let requested else { return (nil, nil) }
+  /// can start (listed for this board or not), a Custom request for Apple's
+  /// catalog when the policy doesn't know it, or a refusal the plan shows.
+  static func resolveStubOverride(_ requested: String?) -> (
+    choice: StubOverrideChoice?, refusal: String?, custom: String?
+  ) {
+    guard let requested else { return (nil, nil, nil) }
     do {
       let device = try AppleSiliconHostInspector().inspectIdentity().deviceIdentifier
-      return (try NativeStubOverride.resolve(requested, deviceIdentifier: device), nil)
+      return (try NativeStubOverride.resolve(requested, deviceIdentifier: device), nil, nil)
+    } catch NativeStubOverrideError.unknown {
+      // Not a stub the policy knows: ask Apple's catalog before inspection.
+      return (nil, nil, requested)
     } catch let refusal as NativeStubOverrideError {
-      return (nil, refusal.message)
+      return (nil, refusal.message, nil)
     } catch {
-      return (nil, "macOS stub \(requested) can’t be checked against this Mac’s policy (\(error)).")
+      return (
+        nil, "macOS stub \(requested) can’t be checked against this Mac’s policy (\(error)).", nil
+      )
     }
+  }
+
+  /// Resolves a pending Custom request against Apple's catalog, once. A
+  /// failure becomes the plan's refusal.
+  private func settleCustomStub() async {
+    guard let request = lock.withLock({ customStubRequest }) else { return }
+    do {
+      let device = try AppleSiliconHostInspector().inspectIdentity().deviceIdentifier
+      let choice = try await NativeStubOverride.customChoice(request, deviceIdentifier: device)
+      InstallerLog.progress(
+        "Custom macOS stub: \(choice.title) from Apple's catalog, \(choice.sourceURL ?? "")")
+      lock.withLock {
+        stubOverride = choice
+        customStubRequest = nil
+      }
+    } catch {
+      let message =
+        (error as? NativeStubOverrideError)?.message
+        ?? (error as? LocalizedError)?.errorDescription ?? "\(error)"
+      lock.withLock {
+        stubOverrideRefusal = message
+        customStubRequest = nil
+      }
+    }
+  }
+
+  private var currentStubOverride: StubOverrideChoice? { lock.withLock { stubOverride } }
+
+  private var inspector: any NativeInstallerInspecting {
+    injectedInspector ?? NativeInstallerInspector(stubOverride: currentStubOverride)
+  }
+
+  private func stagingEstimate(_ device: String, _ metadata: StagedInstallerArtifact) async throws
+    -> UInt64
+  {
+    if let injectedStagingEstimate { return try await injectedStagingEstimate(device, metadata) }
+    return try await NativeStubStagingEstimator(stubOverride: currentStubOverride)
+      .requiredFreeBytes(deviceIdentifier: device, metadata: metadata)
+  }
+
+  private func startupCheck(_ device: String, _ metadata: StagedInstallerArtifact) throws {
+    if let injectedStartupCheck { return try injectedStartupCheck(device, metadata) }
+    try NativeStubStagingEstimator(stubOverride: currentStubOverride)
+      .refuseUnstartableMachO(deviceIdentifier: device, metadata: metadata)
   }
 
   private func loadConfiguration() throws -> InstallerReleaseConfiguration {
@@ -343,6 +385,7 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
     var engineFailure: String?
     var knownInstallations = [NativeKnownInstallation]()
     var diskLayout: NativeDiskLayout?
+    await settleCustomStub()
     do {
       let inspection = try await inspector.inspect(host: host, metadata: nil)
       guard
@@ -588,7 +631,8 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
     guard let host, hasTranscript else {
       throw InstallerAppError.inspectionRequired
     }
-    if let stubOverrideRefusal, !preservingStage1 {
+    await settleCustomStub()
+    if let stubOverrideRefusal = lock.withLock({ stubOverrideRefusal }), !preservingStage1 {
       InstallerLog.error(stubOverrideRefusal)
       throw InstallerPlanPreparationError.stubOverrideRefused(stubOverrideRefusal)
     }
@@ -793,7 +837,7 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
           requestedLengthBytes: requestedLengthBytes,
           validationTime: validationTime,
           previouslyAcceptedCatalog: previouslyAcceptedCatalog,
-          stubOverride: preservingStage1 ? nil : stubOverride
+          stubOverride: preservingStage1 ? nil : currentStubOverride
         )
       )
     let stubWarning =
@@ -831,14 +875,18 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
   private func stubOverrideWarning(deviceIdentifier: String, metadata: StagedInstallerArtifact)
     -> String?
   {
-    guard let stubOverride else { return nil }
+    guard let stubOverride = currentStubOverride else { return nil }
     let standard = NativeStubOverride.defaultChoice(
       deviceIdentifier: deviceIdentifier, metadata: metadata)
     guard standard != stubOverride else { return nil }
-    let warning = NativeStubOverride.warning(
-      chosen: stubOverride, default: standard,
-      qualified: NativeStubOverride.isListedForThisBoard(
-        stubOverride, deviceIdentifier: deviceIdentifier))
+    let cautions = NativeStubOverride.cautions(
+      for: stubOverride, deviceIdentifier: deviceIdentifier, metadata: metadata)
+    let warning =
+      NativeStubOverride.warning(
+        chosen: stubOverride, default: standard,
+        qualified: NativeStubOverride.isListedForThisBoard(
+          stubOverride, deviceIdentifier: deviceIdentifier))
+      + cautions.map { "; " + $0 }.joined()
     let first = lock.withLock {
       defer { loggedStubOverrideWarning = warning }
       return loggedStubOverrideWarning != warning

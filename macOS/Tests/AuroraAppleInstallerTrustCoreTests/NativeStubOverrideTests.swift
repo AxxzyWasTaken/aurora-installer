@@ -78,24 +78,47 @@
       }
     }
 
-    func testAnUnknownOrUnreleasedOverrideIsRefused() throws {
+    func testTheOverrideBypassesTheBoardListButNotTheFloors() throws {
+      // 26B123 doesn't list the J700, but an override may still name it. Its
+      // own floors still apply: this Neo is told to update macOS first.
       XCTAssertThrowsError(
         try choose(neo, override: StubOverrideChoice(version: "27.2", build: "26B123"))
       ) {
+        XCTAssertEqual($0 as? NativeFirmwareSelectionError, .macOSUpdateRequired(version: "27.2"))
+      }
+      let current = NativeInspectionHardware(
+        chipID: 0x8140, bootVersion: "mBoot-20457.41.3", macOSVersion: "27.2.1",
+        recoveryVersion: "26.2.131.0.0,0")
+      let picked = try choose(
+        current, override: StubOverrideChoice(version: "27.2", build: "26B123"))
+      XCTAssertEqual(picked.stubChoice, StubOverrideChoice(version: "27.2", build: "26B123"))
+      XCTAssertEqual(picked.pin?.build, "26B123")
+      // Without an override the same Mac keeps its qualified default.
+      XCTAssertNotEqual(try choose(current, override: nil).pin?.build, "26B123")
+      // The release's firmware list doesn't hold an override back either.
+      XCTAssertEqual(
+        try choose(
+          neo, supported: ["26.6"], override: StubOverrideChoice(version: "26.6.2", build: "25G83")
+        ).version, "26.6.2")
+    }
+
+    func testAnUnknownOverrideOrOneBelowTheChipIsRefused() throws {
+      let policy = try NativeInspectionPolicy.sealed()
+      let known = try NativeStubOverride.bypassCandidates(
+        deviceIdentifier: "apple,j700", hardware: neo, policy: policy
+      ).map(\.title)
+      XCTAssertTrue(known.contains("macOS 27.2 (26B123)"))
+      // Below the chip's minimum (the T8140 needs 26.0) is never offered.
+      XCTAssertFalse(known.contains { $0.hasPrefix("macOS 13.5") })
+      XCTAssertThrowsError(
+        try choose(neo, override: StubOverrideChoice(version: "13.5", build: "22G74"))
+      ) {
         guard
-          case .stubOverride(.unknown(let requested, let known))? =
+          case .stubOverride(.unknown(let requested, let listed))? =
             $0 as? NativeFirmwareSelectionError
         else { return XCTFail("\($0)") }
-        XCTAssertEqual(requested, "macOS 27.2 (26B123)")
-        XCTAssertEqual(known, ["macOS 26.6 (25G72)", "macOS 26.6.2 (25G83)"])
-      }
-      XCTAssertThrowsError(
-        try choose(
-          neo, supported: ["26.6"], override: StubOverrideChoice(version: "26.6.2", build: "25G83"))
-      ) {
-        XCTAssertEqual(
-          $0 as? NativeFirmwareSelectionError,
-          .stubOverride(.notInRelease("macOS 26.6.2 (25G83)")))
+        XCTAssertEqual(requested, "macOS 13.5 (22G74)")
+        XCTAssertEqual(listed, known)
       }
     }
 
@@ -107,9 +130,13 @@
       }
       XCTAssertEqual(try resolve("26.6"), StubOverrideChoice(version: "26.6", build: "25G72"))
       XCTAssertEqual(try resolve("25g83"), StubOverrideChoice(version: "26.6.2", build: "25G83"))
+      // 27.2 has three builds and the J700's entries list none of them: the
+      // general image, last in policy order, wins.
+      XCTAssertEqual(try resolve("27.2"), StubOverrideChoice(version: "27.2", build: "26B123"))
+      XCTAssertEqual(try resolve("26B8125"), StubOverrideChoice(version: "27.2", build: "26B8125"))
       XCTAssertThrowsError(try resolve("26.7")) {
         XCTAssertTrue(
-          ($0 as? NativeStubOverrideError)?.message.contains("not one this Mac’s policy knows")
+          ($0 as? NativeStubOverrideError)?.message.contains("not one this installer knows")
             ?? false)
       }
     }
@@ -120,6 +147,12 @@
           chosen: StubOverrideChoice(version: "26.6", build: "25G72"),
           default: StubOverrideChoice(version: "26.6.2", build: "25G83")),
         "macOS stub override: 26.6 (25G72) instead of the default 26.6.2 (25G83); this combination is untested"
+      )
+      XCTAssertEqual(
+        NativeStubOverride.warning(
+          chosen: StubOverrideChoice(version: "27.2", build: "26B123"),
+          default: StubOverrideChoice(version: "13.5", build: "22G74"), qualified: false),
+        "macOS stub override: 27.2 (26B123) instead of the default 13.5 (22G74); this stub is not qualified for this Mac, use it at your own risk"
       )
     }
 

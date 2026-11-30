@@ -76,8 +76,9 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
     self.recoveryAccountInspector = recoveryAccountInspector
   }
 
-  /// A requested stub becomes one of this Mac's known policy entries, or a
-  /// refusal the plan shows. Nothing is made up for an unknown version.
+  /// A requested stub becomes one of the policy's entries this Mac's chip
+  /// can start (listed for this board or not), or a refusal the plan shows.
+  /// Nothing is made up for an unknown version.
   static func resolveStubOverride(_ requested: String?) -> (StubOverrideChoice?, String?) {
     guard let requested else { return (nil, nil) }
     do {
@@ -834,7 +835,10 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
     let standard = NativeStubOverride.defaultChoice(
       deviceIdentifier: deviceIdentifier, metadata: metadata)
     guard standard != stubOverride else { return nil }
-    let warning = NativeStubOverride.warning(chosen: stubOverride, default: standard)
+    let warning = NativeStubOverride.warning(
+      chosen: stubOverride, default: standard,
+      qualified: NativeStubOverride.isListedForThisBoard(
+        stubOverride, deviceIdentifier: deviceIdentifier))
     let first = lock.withLock {
       defer { loggedStubOverrideWarning = warning }
       return loggedStubOverrideWarning != warning

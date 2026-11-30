@@ -115,16 +115,22 @@
       // not the entry with the numerically highest version.
       for entry in policy.firmware {
         if let stubOverride {
+          // An override is a bypass: it may name any stub the policy knows,
+          // listed for this board or not. Only the chip's and board's
+          // minimum (older firmware can't start this Mac at all) and the
+          // entry's own boot firmware, macOS and Recovery floors below still
+          // apply; the restore image must still carry this board's identity
+          // and match its pin.
           guard entry.stubChoice == stubOverride,
             try NativeInspectionPolicy.Version.atLeast(entry.version, minimum),
-            entry.models?.contains(String(deviceIdentifier.dropFirst(6))) ?? true,
             !entry.expert
           else { continue }
           overrideKnown = true
         }
         guard try NativeInspectionPolicy.Version.atLeast(entry.version, minimum),
-          target.supportedFirmware?.contains(entry.version) ?? true,
-          entry.models?.contains(String(deviceIdentifier.dropFirst(6))) ?? true,
+          stubOverride != nil || (target.supportedFirmware?.contains(entry.version) ?? true),
+          stubOverride != nil
+            || (entry.models?.contains(String(deviceIdentifier.dropFirst(6))) ?? true),
           !entry.expert
         else { continue }
         // The lowest version this Mac and release may use at all names the
@@ -156,7 +162,7 @@
       if let stubOverride, lowest == nil {
         guard overrideKnown else {
           let known =
-            (try? NativeStubOverride.candidates(
+            (try? NativeStubOverride.bypassCandidates(
               deviceIdentifier: deviceIdentifier, hardware: facts.hardware, policy: policy)) ?? []
           throw NativeFirmwareSelectionError.stubOverride(
             .unknown(requested: stubOverride.title, known: known.map(\.title)))

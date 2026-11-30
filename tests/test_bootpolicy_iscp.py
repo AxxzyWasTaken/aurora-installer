@@ -15,11 +15,11 @@ BLESSED = ("A" * 96)
 NEWLPNH = ("B" * 96)
 
 
-def make_fake_apfuse(fail_on=None):
+def make_fake_apfuse(fail_on=None, fail_after=None):
     """In-memory apfuse: supports walk/create/write/cat/mv/rm as iscp.py calls them.
     fail_on (a verb, e.g. 'write') makes that command return nonzero once (mid-operation failure)."""
     store = {}
-    state = {"fail_on": fail_on}
+    state = {"fail_on": fail_on, "fail_after": fail_after}
 
     def run(args, data=None):
         cmd = args[0]
@@ -45,6 +45,9 @@ def make_fake_apfuse(fail_on=None):
         if cmd == "mv":
             src, dst = pos[0], pos[1]
             store[dst] = store.pop(src)
+            if state["fail_after"] == "mv":
+                state["fail_after"] = None
+                return 1, b"", b"rename reported failure after taking effect"
             return 0, b"", b""
         if cmd == "rm":
             path = pos[0]
@@ -143,6 +146,49 @@ def test_put_refuses_stale_temp():
         io.release_exclusive()
 
 
+
+def test_put_ambiguous_rename_removes_final():
+    # the rename takes effect but the command reports failure: the final must not be left behind
+    run, store = make_fake_apfuse(fail_after="mv")
+    with tempfile.NamedTemporaryFile() as dev:
+        io = isc.Iscp(dev.name, "/bin/true", run=run, log=lambda *a: None)
+        io.acquire_exclusive()
+        try:
+            io.put(VG, f"{NEWLPNH}.img4", b"POLICY")
+            raise AssertionError("put should have failed on the rename")
+        except isc.IscpError:
+            pass
+        leftovers = [k for k in store if k.startswith(f"/{VG}/LocalPolicy/")]
+        assert leftovers == [], f"final/temp left after an ambiguous rename: {leftovers}"
+        io.release_exclusive()
+
+
+def test_residue_listing_failure_is_not_clean():
+    run, store = make_fake_apfuse(fail_on="walk")
+    with tempfile.NamedTemporaryFile() as dev:
+        io = isc.Iscp(dev.name, "/bin/true", run=run, log=lambda *a: None)
+        try:
+            io.residue(VG, NEWLPNH)
+            raise AssertionError("residue() reported clean although the listing failed")
+        except isc.IscpError:
+            pass
+
+
+def test_remove_refuses_malformed_blessed():
+    run, store = make_fake_apfuse()
+    with tempfile.NamedTemporaryFile() as dev:
+        io = isc.Iscp(dev.name, "/bin/true", run=run, log=lambda *a: None)
+        io.acquire_exclusive()
+        store[f"/{VG}/LocalPolicy/{BLESSED}.img4"] = b"BLESSED"
+        for bad in ("", b"", "A" * 95, "Z" * 96, b"\x00" * 47, None):
+            try:
+                io.remove(VG, f"{BLESSED}.img4", bad)
+                raise AssertionError(f"remove ran with blessed value {bad!r}")
+            except isc.IscpError:
+                pass
+        assert f"/{VG}/LocalPolicy/{BLESSED}.img4" in store
+        io.release_exclusive()
+
 class IscpGuards(unittest.TestCase):
     def test_no_write_without_exclusive(self):
         test_no_write_without_exclusive()
@@ -158,6 +204,15 @@ class IscpGuards(unittest.TestCase):
 
     def test_put_refuses_stale_temp(self):
         test_put_refuses_stale_temp()
+
+    def test_put_ambiguous_rename_removes_final(self):
+        test_put_ambiguous_rename_removes_final()
+
+    def test_residue_listing_failure_is_not_clean(self):
+        test_residue_listing_failure_is_not_clean()
+
+    def test_remove_refuses_malformed_blessed(self):
+        test_remove_refuses_malformed_blessed()
 
 
 if __name__ == "__main__":

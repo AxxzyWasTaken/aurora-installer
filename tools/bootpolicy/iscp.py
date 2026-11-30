@@ -5,7 +5,8 @@ Uses the apfuse CLI (apfs-linux-rs) directly on the UNMOUNTED iSCPreboot partiti
 mv is one APFS checkpoint. Crash-safe order per file: create <dir>/.lnx-<name>.tmp, write the bytes, read them
 back and compare, then mv to the final name. It never overwrites an existing name. It removes a file only
 through remove(), which refuses any name of the blessed generation, so a rollback of files staged for a run
-that was not committed can never delete the policy iBoot boots.
+that was not committed can never delete the policy iBoot boots. A failed put() removes what it left, including a
+final whose rename took effect but was reported as failed, and raises if it cannot prove that cleanup.
 
 Exclusive device access: every write, mkdir and remove must run between acquire_exclusive() and
 release_exclusive(). acquire_exclusive() opens the block device O_RDWR|O_EXCL, which fails if the device is
@@ -25,6 +26,18 @@ VOLUME = "--volume=0"  # iSCPreboot is slot 0 of the iSCPreboot container (check
 
 class IscpError(Exception):
     pass
+
+
+def _lpnh_hex(value):
+    """A nonce hash as 96 upper-case hex digits. Accepts 48 bytes or a 96-hex string; anything else is refused,
+    so an empty or malformed value can never weaken the blessed-generation guard."""
+    if isinstance(value, (bytes, bytearray)):
+        if len(value) != 48:
+            raise IscpError(f"nonce hash must be 48 bytes, got {len(value)}")
+        return bytes(value).hex().upper()
+    if isinstance(value, str) and re.fullmatch(r"[0-9A-Fa-f]{96}", value):
+        return value.upper()
+    raise IscpError("nonce hash must be 48 bytes or 96 hex digits")
 
 
 class Iscp:
@@ -121,10 +134,10 @@ class Iscp:
                 self.log(f"iscp: mkdir {p.split('/')[-1] if 'LocalPolicy' in p else '<VGID>'}")
 
     def put(self, vgid, name, data):
-        """Write one file crash-safely and atomically-publish via rename. Returns sha256 (hex, first 12).
-        No-overwrite: refuses if the final name already exists. On ANY error before the final is in place,
-        the temp is removed, so a mid-write error or interrupted rename leaves NO residue (the final either
-        exists complete or does not exist at all)."""
+        """Write one file crash-safely and publish it by rename. Returns the first 12 hex digits of its sha256.
+        Refuses if the final name already exists. On any error the temp, and the final if the rename took effect
+        (even when the rename command itself reported a failure), are removed and the error is re-raised. If
+        that cleanup cannot be verified, IscpError says the state is UNKNOWN or INCOMPLETE instead."""
         self._require_excl()
         if not UUID_RE.match(vgid) or not LPNH_RE.match(name):
             raise IscpError("bad VGID or policy file name")
@@ -136,7 +149,6 @@ class Iscp:
         tmp = f"{d}/{tmp_name}"
         if tmp_name in existing:
             raise IscpError("stale temp file present; inspect by hand")
-        published = False
         try:
             self._ok(["create", "0644", tmp, VOLUME, self.dev])
             self._ok(["write", "0", tmp, VOLUME, self.dev], data)
@@ -144,22 +156,37 @@ class Iscp:
             if back != data:
                 raise IscpError(f"read-back mismatch on temp ({len(back)} != {len(data)} B)")
             self._ok(["mv", tmp, f"{d}/{name}", VOLUME, self.dev])
-            published = True
             final = self.cat(f"{d}/{name}")
             if final != data:
                 raise IscpError("read-back mismatch after rename")
-        except Exception:
-            # roll back our own temp (and the final if we got as far as publishing it) so no partial residue remains
-            for leftover in ((f"{d}/{name}" if published else None), tmp):
-                if leftover and leftover.rsplit("/", 1)[1] in self.names(vgid):
-                    try:
-                        self._ok(["rm", leftover, VOLUME, self.dev])
-                    except Exception as e2:
-                        self.log(f"iscp: put cleanup of {leftover} FAILED: {e2!r} (residue may remain)")
+        except Exception as err:
+            self._undo_put(vgid, d, name, tmp, err)
             raise
         h = hashlib.sha256(data).hexdigest()[:12]
         self.log(f"iscp: wrote {name[:8]}..{name[96:]} {len(data)} B sha {h}")
         return h
+
+    def _undo_put(self, vgid, d, name, tmp, err):
+        """Remove whatever a failed put() left. The final name was absent when put() started and the device is
+        held exclusively, so a final present now came from this put(), even if the rename subprocess reported a
+        failure or timed out after the rename took effect. Raises IscpError (chained to err) if the state cannot
+        be listed or a leftover cannot be removed, so the caller never mistakes an unknown state for a clean one."""
+        try:
+            present = self.names(vgid)
+        except Exception as e:
+            raise IscpError(f"put failed ({err!r}) and the group cannot be listed: state UNKNOWN") from e
+        problems = []
+        for leftover_name in (name, tmp.rsplit("/", 1)[1]):
+            if leftover_name not in present:
+                continue
+            try:
+                self._ok(["rm", f"{d}/{leftover_name}", VOLUME, self.dev])
+                if leftover_name in self.names(vgid):
+                    problems.append(f"{leftover_name[:12]} still present after rm")
+            except Exception as e:
+                problems.append(f"{leftover_name[:12]}: {e!r}")
+        if problems:
+            raise IscpError(f"put failed ({err!r}) and cleanup is INCOMPLETE: {'; '.join(problems)}") from err
 
     def remove(self, vgid, name, blessed_lpnh):
         """Remove ONE policy file. Refuses any name of the blessed generation (blessed_lpnh), so a rollback
@@ -168,7 +195,7 @@ class Iscp:
         self._require_excl()
         if not UUID_RE.match(vgid) or not LPNH_RE.match(name):
             raise IscpError("bad VGID or policy file name")
-        bl = blessed_lpnh.hex().upper() if isinstance(blessed_lpnh, (bytes, bytearray)) else str(blessed_lpnh).upper()
+        bl = _lpnh_hex(blessed_lpnh)
         if name.upper().startswith(bl + "."):
             raise IscpError(f"REFUSING to remove a blessed-generation file {name[:8]}..")
         path = f"/{vgid}/LocalPolicy/{name}"
@@ -183,11 +210,8 @@ class Iscp:
     def residue(self, vgid, proposed_lpnh):
         """List any files for the PROPOSED generation (its policies or our temps) still present in a group.
         Used after a rollback to prove the disk is clean; a non-empty result means the rollback is INCOMPLETE."""
-        p = proposed_lpnh.hex().upper() if isinstance(proposed_lpnh, (bytes, bytearray)) else str(proposed_lpnh).upper()
-        try:
-            present = self.names(vgid)
-        except IscpError:
-            return []
+        p = _lpnh_hex(proposed_lpnh)
+        present = self.names(vgid)  # a listing failure propagates: an unverified rollback is never "clean"
         return sorted(n for n in present if n.upper().startswith(p + ".") or n.startswith(".lnx-"))
 
     def verify(self):

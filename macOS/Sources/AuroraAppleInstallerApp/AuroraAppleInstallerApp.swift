@@ -277,30 +277,24 @@ struct AuroraAppleInstallerApp: App {
 
   var body: some Scene {
     WindowGroup(PlainLanguage.windowTitle) {
-      Group {
-        if removalNeedsReview {
-          VStack {
-            ContentUnavailableView(
-              "Removal needs a check", systemImage: "externaldrive.badge.exclamationmark",
-              description: Text(
-                "Check the removal record and the disk layout before you change any disk."))
+      InstallerWindowChrome(
+        developerMode: developerMode, onTurnOffDeveloperMode: { setDeveloperMode(false) },
+        showsMasthead: showsMasthead
+      ) {
+        Group {
+          if removalNeedsReview {
+            VStack {
+              ContentUnavailableView(
+                "Removal needs a check", systemImage: "externaldrive.badge.exclamationmark",
+                description: Text(
+                  "Check the removal record and the disk layout before you change any disk."))
 
+            }
+          } else {
+            installerContent
           }
-        } else {
-          installerContent
         }
-      }
-      .id(generation)
-      // Every masthead shows the Developer mode badge in its own row. A screen
-      // without one keeps the badge in a band above its content.
-      .environment(\.developerModeTurnOff, developerModeTurnOff)
-      .safeAreaInset(edge: .top, spacing: 0) {
-        if let developerModeTurnOff, !showsMasthead {
-          DeveloperModeBadge(onTurnOff: developerModeTurnOff)
-            .fixedSize()
-            .padding(.top, Space.s)
-            .frame(maxWidth: .infinity)
-        }
+        .id(generation)
       }
       .task(id: selection.profileID + channelCheck.uuidString) {
         guard !isSimulation else { return }
@@ -350,12 +344,7 @@ struct AuroraAppleInstallerApp: App {
           eraseTarget: removalTarget)
       }
       .preferredColorScheme(previewColorScheme)
-      .frame(minWidth: 800, maxWidth: .infinity, minHeight: 580, maxHeight: .infinity)
-      .ignoresSafeArea(.container, edges: .top)
-      .auroraTypography()
-      // The window itself takes the theme colour, title bar included, so the
-      // translucent system title bar never tints from the wallpaper behind.
-      .containerBackground(InstallerTheme.window, for: .window)
+      .installerWindowStyle()
     }
     .defaultSize(width: 840, height: 680)
     .windowResizability(.contentMinSize)
@@ -521,12 +510,6 @@ struct AuroraAppleInstallerApp: App {
   private var canToggleDeveloperMode: Bool {
     !removalNeedsReview && !showsRemoval && !removalBusy
       && (choosingSystem || liveSession?.canChangeChannel == true)
-  }
-
-  /// The badge's Turn off action while Developer mode is on, else `nil`.
-  private var developerModeTurnOff: (() -> Void)? {
-    guard developerMode else { return nil }
-    return { setDeveloperMode(false) }
   }
 
   /// Whether the screen on show draws an `InstallerMasthead`, and with it

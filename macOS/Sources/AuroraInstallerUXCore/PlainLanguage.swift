@@ -18,6 +18,8 @@
       "Aurora installs next to macOS. To switch between them, hold the power button when your Mac starts."
     public static let checkContinue = "Continue"
     public static let checkAgain = "Check again"
+    /// Back to the distribution and desktop chooser.
+    public static let chooseSystem = "Choose a system"
     public static let inspectingHeadline = "Checking this Mac…"
     public static let inspectingSubheadline =
       "Checking the Mac model, macOS version, power, FileVault, and free disk space."
@@ -432,6 +434,14 @@
     public static let stubOverrideRefusedHeadline = "This macOS stub can’t be used on this Mac"
     public static let stubOverrideRefusedRemedy =
       "Choose Qualified Default in Installation → macOS Stub, or start the installer without --stub-version."
+
+    /// Whether checking this Mac again can end differently. A Mac model the
+    /// release doesn't support, or a macOS stub the policy doesn't know, gives
+    /// the same answer until the person changes something elsewhere, so the
+    /// page offers no Check again for them.
+    public static func checkAgainCanHelp(_ failure: FailureDisplay) -> Bool {
+      !failure.isBlockedModel && failure.headline != stubOverrideRefusedHeadline
+    }
 
     public static func badge(for channel: ReleaseChannel) -> String {
       switch channel {

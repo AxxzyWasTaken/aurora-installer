@@ -34,6 +34,21 @@
       XCTAssertEqual(PlainLanguage.messageLines(""), [])
     }
 
+    func testCheckAgainIsOfferedOnlyWhereItCanEndDifferently() {
+      XCTAssertTrue(
+        PlainLanguage.checkAgainCanHelp(
+          FailureDisplay(headline: "macOS needs more free space", plainDetail: "Free up space.")))
+      XCTAssertFalse(
+        PlainLanguage.checkAgainCanHelp(
+          FailureDisplay(
+            headline: PlainLanguage.stubOverrideRefusedHeadline, plainDetail: "Not known.")))
+      XCTAssertFalse(
+        PlainLanguage.checkAgainCanHelp(
+          FailureDisplay(
+            headline: "This Mac isn’t supported yet", plainDetail: "Not yet.",
+            isBlockedModel: true)))
+    }
+
     func testDiskAccountingPreservesOtherStorageAndNamesTheActualAllocationSource() {
       let billion: UInt64 = 1_000_000_000
       for (source, macOS, other, free) in [

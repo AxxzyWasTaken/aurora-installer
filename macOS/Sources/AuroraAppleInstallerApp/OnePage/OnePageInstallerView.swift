@@ -435,10 +435,19 @@ struct OnePageInstallerView: View {
         .auroraSecondaryButton()
         .disabled(!session.canCancelPlanPreparation)
 
-    case .unsupported:
-      Button(PlainLanguage.checkAgain) { Task { await recheck() } }
-        .auroraSecondaryButton()
-        .disabled(session.isBusy)
+    case .unsupported(let failure):
+      // A refusal is never a dead end: the person can always go back and
+      // choose another system. Check again shows only where it can help.
+      if let onChooseSystem {
+        Button(PlainLanguage.chooseSystem, action: onChooseSystem)
+          .auroraSecondaryButton()
+          .disabled(session.isBusy)
+      }
+      if onChooseSystem == nil || PlainLanguage.checkAgainCanHelp(failure) {
+        Button(PlainLanguage.checkAgain) { Task { await recheck() } }
+          .auroraSecondaryButton()
+          .disabled(session.isBusy)
+      }
 
     case .welcome:
       Button(PlainLanguage.checkContinue) { Task { await session.continueToPlan() } }
@@ -452,7 +461,7 @@ struct OnePageInstallerView: View {
         .auroraDangerButton()
         .disabled(session.isBusy)
       if let onChooseSystem {
-        Button("Choose a system", action: onChooseSystem)
+        Button(PlainLanguage.chooseSystem, action: onChooseSystem)
           .auroraSecondaryButton()
           .disabled(session.isBusy)
       }
@@ -468,7 +477,7 @@ struct OnePageInstallerView: View {
 
     case .partitions(_, let layout):
       if let onChooseSystem {
-        Button("Choose a system", action: onChooseSystem)
+        Button(PlainLanguage.chooseSystem, action: onChooseSystem)
           .auroraSecondaryButton()
           .disabled(session.isBusy)
       }
@@ -547,8 +556,15 @@ struct OnePageInstallerView: View {
       }
 
     case .failed(let failure):
-      if session.canInspect {
-        Button("Check again") { Task { await recheck() } }
+      // Until the disk changes, the person can go back and choose another
+      // system; after that, Start over is the way back.
+      if let onChooseSystem, !session.hasExecutionStarted {
+        Button(PlainLanguage.chooseSystem, action: onChooseSystem)
+          .auroraSecondaryButton()
+          .disabled(!session.canInspect)
+      }
+      if session.canInspect, onChooseSystem == nil || PlainLanguage.checkAgainCanHelp(failure) {
+        Button(PlainLanguage.checkAgain) { Task { await recheck() } }
           .auroraSecondaryButton()
       }
       if session.canStartOver {

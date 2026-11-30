@@ -40,7 +40,9 @@ struct InstallerMasthead: View {
   /// channel whichever it is.
   var existingInstallation = false
   private static let markSpacing: CGFloat = 10
-  private static let titleSize: CGFloat = 17
+  /// A text style, so the title follows the system's type sizes: 17 points
+  /// at the default size.
+  private static let titleFont = Font.title2
   private static let channelSpacing: CGFloat = 8
   private static let deviceSymbolSpacing: CGFloat = 14
   private static let markSize: CGFloat = 32
@@ -71,10 +73,12 @@ struct InstallerMasthead: View {
   private var titleRow: some View {
     HStack(spacing: Space.l) {
       HStack(spacing: Self.markSpacing) {
+        // The title next to it already says "Aurora"; VoiceOver reads it once.
         AuroraMark().frame(width: Self.markSize, height: Self.markSize)
+          .accessibilityHidden(true)
         HStack(alignment: .firstTextBaseline, spacing: Self.channelSpacing) {
           Text(distribution?.title ?? "Aurora")
-            .font(.system(size: Self.titleSize, weight: .semibold))
+            .font(Self.titleFont.weight(.semibold))
             .lineLimit(1)
           if let label = PlainLanguage.mastheadChannelLabel(
             channel, existingInstallation: existingInstallation)
@@ -82,7 +86,7 @@ struct InstallerMasthead: View {
             // The title's size in the secondary colour, on its baseline. A long
             // title truncates before the channel name does.
             Text(label)
-              .font(.system(size: Self.titleSize))
+              .font(Self.titleFont)
               .foregroundStyle(.secondary)
               .lineLimit(1)
               .fixedSize(horizontal: true, vertical: false)
@@ -92,7 +96,7 @@ struct InstallerMasthead: View {
       .padding(.leading, -Self.markInset)
       Spacer(minLength: 16)
       HStack(spacing: Self.deviceSymbolSpacing) {
-        Image(systemName: device.symbol).font(.system(size: 23, weight: .regular))
+        Image(systemName: device.symbol).font(Self.titleFont).imageScale(.large)
           .frame(width: 30, height: 30)
           .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: Space.xxs) {

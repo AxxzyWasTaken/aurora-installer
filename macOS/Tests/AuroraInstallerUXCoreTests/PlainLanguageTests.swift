@@ -199,14 +199,16 @@
     }
 
     func testTheMastheadNamesAPreservedPlansChannelWhicheverItIs() {
-      // A new installation is labelled only when it reads Nightly. A Reset or
-      // boot loader update names its channel, Edge included, because it may
-      // differ from what the installation has been following.
+      // A new installation is labelled for every channel but Stable. A Reset
+      // or boot loader update names its channel, Stable included, because it
+      // may differ from what the installation has been following.
       func label(_ channel: ReleaseChannel?, existing: Bool) -> String? {
         PlainLanguage.mastheadChannelLabel(channel, existingInstallation: existing)
       }
       XCTAssertEqual(label(.testing, existing: false), "Nightly")
-      XCTAssertNil(label(.edge, existing: false))
+      XCTAssertEqual(label(.edge, existing: false), "Edge")
+      XCTAssertEqual(label(.rc, existing: false), "Release candidate")
+      XCTAssertNil(label(.stable, existing: false))
       XCTAssertNil(label(nil, existing: false))
       XCTAssertEqual(label(.testing, existing: true), "Nightly")
       XCTAssertEqual(label(.edge, existing: true), "Edge")

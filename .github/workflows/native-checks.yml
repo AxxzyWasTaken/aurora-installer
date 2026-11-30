@@ -63,6 +63,11 @@ jobs:
         run: |
           set -euo pipefail
           bash ./test/all
+      - name: Pack the vendor-order initramfs hook with mkinitcpio (absent and present Neo Wi-Fi module)
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" archlinux:latest \
+            bash /src/macOS/test/initcpio-vendor-order.sh | tee "$RUNNER_TEMP/installer-ci/initcpio-vendor-order.txt"
       - name: Save portable evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

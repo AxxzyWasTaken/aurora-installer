@@ -177,7 +177,8 @@
       }
       XCTAssertEqual(Set(results), ["26B131"])
       XCTAssertEqual(calls.count, 1)
-      XCTAssertEqual(try await resolution.value().get().build, "26B131")
+      let later = try await resolution.value().get().build
+      XCTAssertEqual(later, "26B131")
     }
 
     func testAnUnknownOverrideOrOneBelowTheChipIsRefused() throws {

@@ -77,7 +77,29 @@ public enum AppleFullInstallerCatalog {
     try await resolve(request, deviceClass: deviceClass, fetch: live)
   }
 
+  /// One deadline covers the whole lookup, the catalog included. When it
+  /// passes, every request still in flight is cancelled.
   static func resolve(
+    _ request: String, deviceClass: String, budget: Duration = lookupBudget,
+    fetch: @escaping @Sendable (URL, Int) async throws -> Data?
+  ) async throws -> AppleFullInstaller {
+    try await withThrowingTaskGroup(of: AppleFullInstaller?.self) { group in
+      group.addTask { try await lookup(request, deviceClass: deviceClass, fetch: fetch) }
+      group.addTask {
+        try await Task.sleep(for: budget)
+        return nil
+      }
+      defer { group.cancelAll() }
+      guard let first = try await group.next(), let found = first else {
+        throw RestoreFailure(
+          "Apple's software catalog did not answer within \(budget.components.seconds) seconds. "
+            + "Try again.")
+      }
+      return found
+    }
+  }
+
+  static func lookup(
     _ request: String, deviceClass: String,
     fetch: @escaping @Sendable (URL, Int) async throws -> Data?
   ) async throws -> AppleFullInstaller {
@@ -98,7 +120,6 @@ public enum AppleFullInstallerCatalog {
       throw RestoreFailure("Apple's software catalog could not be read.")
     }
     let products = try Self.products(catalog)
-    let deadline = ContinuousClock.now + lookupBudget
     // Distribution files are small; read them a few at a time. One that
     // fails is counted, not fatal: an unrelated product must not hide the
     // one asked for. Cancellation still ends the lookup.
@@ -111,9 +132,6 @@ public enum AppleFullInstallerCatalog {
         guard let product = next.next() else { return false }
         group.addTask {
           try Task.checkCancellation()
-          guard ContinuousClock.now < deadline else {
-            return AppleFullInstallerInstallerMatch.unreadable
-          }
           do {
             guard let distribution = try await fetch(product.distributionURL, distributionCap),
               let facts = Self.facts(distribution)

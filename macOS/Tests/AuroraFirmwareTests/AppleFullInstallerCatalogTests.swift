@@ -104,6 +104,47 @@ final class AppleFullInstallerCatalogTests: XCTestCase {
     }
   }
 
+  func testOneDeadlineCancelsRequestsInFlight() async throws {
+    final class Seen: @unchecked Sendable {
+      let lock = NSLock()
+      var cancelled = 0
+    }
+    let seen = Seen()
+    let catalog = try Self.catalog(["A", "B", "C"])
+    let fetch: @Sendable (URL, Int) async throws -> Data? = { url, _ in
+      if url.host == "swscan.apple.com" { return catalog }
+      do {
+        try await Task.sleep(for: .seconds(30))
+      } catch {
+        seen.lock.withLock { seen.cancelled += 1 }
+        throw error
+      }
+      return nil
+    }
+    let started = ContinuousClock.now
+    do {
+      _ = try await AppleFullInstallerCatalog.resolve(
+        "27.2.1", deviceClass: "j413ap", budget: .milliseconds(200), fetch: fetch)
+      XCTFail("resolved")
+    } catch {
+      XCTAssertTrue("\(error)".contains("did not answer"), "\(error)")
+    }
+    XCTAssertLessThan(ContinuousClock.now - started, .seconds(10))
+    XCTAssertEqual(seen.lock.withLock { seen.cancelled }, 3)
+    // The catalog itself is inside the same deadline.
+    let slowCatalog: @Sendable (URL, Int) async throws -> Data? = { _, _ in
+      try await Task.sleep(for: .seconds(30))
+      return nil
+    }
+    do {
+      _ = try await AppleFullInstallerCatalog.resolve(
+        "27.2.1", deviceClass: "j413ap", budget: .milliseconds(200), fetch: slowCatalog)
+      XCTFail("resolved")
+    } catch {
+      XCTAssertTrue("\(error)".contains("did not answer"), "\(error)")
+    }
+  }
+
   func testOnlyXMLCatalogsAreParsed() throws {
     let binary = try PropertyListSerialization.data(
       fromPropertyList: ["Products": [String: Any]()], format: .binary, options: 0)

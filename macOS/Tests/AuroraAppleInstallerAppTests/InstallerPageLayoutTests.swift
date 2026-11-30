@@ -103,6 +103,90 @@
       }
     }
 
+    /// A failure is one group in the middle of the page: as much room above
+    /// it as below, and its button right under its text, at the smallest,
+    /// default and a large window.
+    func testAFailurePageIsCentredWithItsButtonUnderTheText() {
+      let failure = FailureDisplay(
+        headline: PlainLanguage.stubOverrideRefusedHeadline,
+        plainDetail:
+          "macOS stub 27.2 is not one this Mac’s policy knows. Choose one of: macOS 13.5 (22G74). The disk wasn’t changed.",
+        technicalDetail: "stub-override: unknown", remedy: PlainLanguage.stubOverrideRefusedRemedy)
+      XCTAssertEqual(OnePageInstallerView.contentAlignment(for: .failed(failure)), .center)
+      XCTAssertTrue(OnePageInstallerView.showsActionsInline(for: .failed(failure)))
+      for (width, height): (CGFloat, CGFloat) in [(800, 580), (840, 680), (1200, 900)] {
+        let frames = Frames()
+        let page = InstallerPageLayout(showsFooter: false, contentAlignment: .center) {
+          InstallerMasthead(distribution: .debian, device: .simulation)
+            .background(
+              GeometryReader { proxy in
+                let _ = frames.record("masthead", proxy.frame(in: .named("page")))
+                Color.clear
+              })
+        } content: {
+          InstallerMessage(
+            symbol: "xmark.octagon.fill", tint: InstallerTheme.danger,
+            headline: failure.headline, lines: PlainLanguage.messageLines(failure.plainDetail),
+            remedy: PlainLanguage.messageLines(failure.remedy ?? "")
+          ) {
+            InstallerDetailsButton(title: "Details", text: failure.technicalDetail ?? "")
+              .background(
+                GeometryReader { proxy in
+                  let _ = frames.record("details", proxy.frame(in: .named("page")))
+                  Color.clear
+                })
+          } actions: {
+            Button(PlainLanguage.checkAgain, action: {})
+              .background(
+                GeometryReader { proxy in
+                  let _ = frames.record("button", proxy.frame(in: .named("page")))
+                  Color.clear
+                })
+          }
+          .background(
+            GeometryReader { proxy in
+              let _ = frames.record("message", proxy.frame(in: .named("page")))
+              Color.clear
+            })
+        } actions: {
+          EmptyView()
+        }
+        .coordinateSpace(.named("page"))
+        _ = laidOut(page, width: width, height: height)
+        let message = frames["message"]
+        let above = message.minY - frames["masthead"].maxY
+        let below = height - message.maxY
+        XCTAssertEqual(above, below, accuracy: Space.xl, "\(width)x\(height)")
+        XCTAssertLessThanOrEqual(
+          frames["button"].minY - frames["details"].maxY, Space.xl + 1, "\(width)x\(height)")
+        XCTAssertLessThanOrEqual(message.width, InstallerMessage<EmptyView, EmptyView>.textWidth)
+      }
+    }
+
+    /// Short pages sit in the middle with their buttons under them; pages
+    /// with a disk layout or a list of steps keep reading from the top.
+    func testShortPagesAreCentredAndLongPagesReadFromTheTop() {
+      let failure = FailureDisplay(headline: "Couldn’t check this Mac", plainDetail: "Try again.")
+      let done = CompletionDisplay(
+        nextAction: .continueInstallation, headline: "Done", subheadline: "Quit the installer.",
+        verified: [], handoff: nil)
+      let installing = InstallerSessionPhase.installing(
+        InstallProgressDisplay(
+          phaseTitle: "Writing boot files…", stepIndex: 0, stepFractions: [0],
+          stepLabels: ["Write"], feed: [], degraded: false, startedAt: Date()))
+      for phase: InstallerSessionPhase in [
+        .inspecting, .unsupported(failure), .failed(failure), .done(done),
+      ] {
+        XCTAssertEqual(OnePageInstallerView.contentAlignment(for: phase), .center, "\(phase)")
+      }
+      for phase: InstallerSessionPhase in [.unsupported(failure), .failed(failure), .done(done)] {
+        XCTAssertTrue(OnePageInstallerView.showsActionsInline(for: phase), "\(phase)")
+      }
+      XCTAssertEqual(OnePageInstallerView.contentAlignment(for: installing), .top)
+      XCTAssertFalse(OnePageInstallerView.showsActionsInline(for: installing))
+      XCTAssertFalse(OnePageInstallerView.showsActionsInline(for: .inspecting))
+    }
+
     func testSizePromptUsesAnExplicitApplyAndPreservesTheExactExistingSize() {
       var input = DiskSizeInput()
       let exact: UInt64 = 128_123_456_789

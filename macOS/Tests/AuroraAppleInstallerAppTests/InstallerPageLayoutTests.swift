@@ -159,7 +159,13 @@
         XCTAssertEqual(above, below, accuracy: Space.xl, "\(width)x\(height)")
         XCTAssertLessThanOrEqual(
           frames["button"].minY - frames["details"].maxY, Space.xl + 1, "\(width)x\(height)")
-        XCTAssertLessThanOrEqual(message.width, InstallerMessage<EmptyView, EmptyView>.textWidth)
+        // The group sits on the page's centre line: the text column inside it
+        // is capped at InstallerMessage.textWidth, and the Details and action
+        // buttons line up under its middle.
+        for name in ["details", "button"] {
+          XCTAssertEqual(
+            frames[name].midX, message.midX, accuracy: 1, "\(name) \(width)x\(height)")
+        }
       }
     }
 

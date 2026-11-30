@@ -32,6 +32,9 @@ public enum AppleFullInstallerCatalog {
   }
   static let catalogCap = 64 << 20
   static let distributionCap = 1 << 20
+  /// Distribution files read at once, and the whole lookup's time budget.
+  static let fetchesInFlight = 6
+  static let lookupBudget = Duration.seconds(120)
 
   /// An Apple Software Update host this resolver may read whole documents
   /// from.
@@ -54,7 +57,12 @@ public enum AppleFullInstallerCatalog {
     return parts.url
   }
 
-  struct Product {
+  enum AppleFullInstallerInstallerMatch: Sendable {
+    case found(AppleFullInstaller)
+    case unreadable
+  }
+
+  struct Product: Sendable {
     let packageURL: URL
     let packageBytes: Int
     let distributionURL: URL
@@ -71,7 +79,7 @@ public enum AppleFullInstallerCatalog {
 
   static func resolve(
     _ request: String, deviceClass: String,
-    fetch: @Sendable (URL, Int) async throws -> Data?
+    fetch: @escaping @Sendable (URL, Int) async throws -> Data?
   ) async throws -> AppleFullInstaller {
     let wanted = request.trimmingCharacters(in: .whitespaces)
     try require(
@@ -90,23 +98,68 @@ public enum AppleFullInstallerCatalog {
       throw RestoreFailure("Apple's software catalog could not be read.")
     }
     let products = try Self.products(catalog)
-    var matches = [AppleFullInstaller]()
-    for product in products {
-      guard let distribution = try await fetch(product.distributionURL, distributionCap) else {
-        continue
+    let deadline = ContinuousClock.now + lookupBudget
+    // Distribution files are small; read them a few at a time. One that
+    // fails is counted, not fatal: an unrelated product must not hide the
+    // one asked for. Cancellation still ends the lookup.
+    var matches = [AppleFullInstallerInstallerMatch]()
+    var unreadable = 0
+    try await withThrowingTaskGroup(of: AppleFullInstallerInstallerMatch?.self) { group in
+      var next = products.makeIterator()
+      var running = 0
+      func start() -> Bool {
+        guard let product = next.next() else { return false }
+        group.addTask {
+          try Task.checkCancellation()
+          guard ContinuousClock.now < deadline else {
+            return AppleFullInstallerInstallerMatch.unreadable
+          }
+          do {
+            guard let distribution = try await fetch(product.distributionURL, distributionCap),
+              let facts = Self.facts(distribution)
+            else { return AppleFullInstallerInstallerMatch.unreadable }
+            let named =
+              facts.build.caseInsensitiveCompare(wanted) == .orderedSame
+              || facts.version == wanted
+            guard named,
+              facts.devices.contains(where: {
+                $0.caseInsensitiveCompare(deviceClass) == .orderedSame
+              })
+            else { return nil }
+            return .found(
+              AppleFullInstaller(
+                version: facts.version, build: facts.build, packageURL: product.packageURL,
+                packageBytes: product.packageBytes, postDate: product.postDate))
+          } catch is CancellationError {
+            throw CancellationError()
+          } catch {
+            return AppleFullInstallerInstallerMatch.unreadable
+          }
+        }
+        return true
       }
-      guard let facts = Self.facts(distribution) else { continue }
-      let named =
-        facts.build.caseInsensitiveCompare(wanted) == .orderedSame || facts.version == wanted
-      guard named,
-        facts.devices.contains(where: { $0.caseInsensitiveCompare(deviceClass) == .orderedSame })
-      else { continue }
-      matches.append(
-        AppleFullInstaller(
-          version: facts.version, build: facts.build, packageURL: product.packageURL,
-          packageBytes: product.packageBytes, postDate: product.postDate))
+      while running < fetchesInFlight, start() { running += 1 }
+      while let result = try await group.next() {
+        running -= 1
+        switch result {
+        case .some(.found(let installer)): matches.append(.found(installer))
+        case .some(.unreadable): unreadable += 1
+        case .none: break
+        }
+        if start() { running += 1 }
+      }
     }
-    guard let newest = matches.max(by: { $0.postDate < $1.postDate }) else {
+    let found = matches.compactMap { match -> AppleFullInstaller? in
+      if case .found(let installer) = match { return installer }
+      return nil
+    }
+    guard let newest = found.max(by: { $0.postDate < $1.postDate }) else {
+      if unreadable > 0 {
+        throw RestoreFailure(
+          "Apple's software catalog could not be checked completely (\(unreadable) of "
+            + "\(products.count) installers unreadable), so macOS \(wanted) may still exist. "
+            + "Try again.")
+      }
       throw RestoreFailure(
         "Apple's software catalog has no full macOS installer \(wanted) for this Mac.")
     }
@@ -168,7 +221,7 @@ public enum AppleFullInstallerCatalog {
   /// a 404 (a catalog name Apple doesn't serve).
   static let live: @Sendable (URL, Int) async throws -> Data? = { url, maximum in
     var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-    request.timeoutInterval = 60
+    request.timeoutInterval = 30
     var missing = false
     let data = try await httpBytes(request, maximum: maximum) { response in
       if response.statusCode == 404 {

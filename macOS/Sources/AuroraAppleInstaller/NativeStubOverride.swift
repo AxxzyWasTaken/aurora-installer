@@ -101,6 +101,37 @@
     }
   }
 
+  /// One Custom stub lookup per session: every caller that asks while it
+  /// runs, or after, gets the same result, so overlapping inspection and
+  /// planning never publish different stubs.
+  public final class CustomStubResolution: @unchecked Sendable {
+    public let request: String
+    private let resolve: @Sendable (String) async throws -> StubOverrideChoice
+    private let lock = NSLock()
+    private var task: Task<Result<StubOverrideChoice, any Error>, Never>?
+
+    public init(
+      request: String, resolve: @escaping @Sendable (String) async throws -> StubOverrideChoice
+    ) {
+      self.request = request
+      self.resolve = resolve
+    }
+
+    public func value() async -> Result<StubOverrideChoice, any Error> {
+      let running = lock.withLock { () -> Task<Result<StubOverrideChoice, any Error>, Never> in
+        if let task { return task }
+        let request = self.request
+        let resolve = self.resolve
+        let started = Task { () -> Result<StubOverrideChoice, any Error> in
+          do { return .success(try await resolve(request)) } catch { return .failure(error) }
+        }
+        task = started
+        return started
+      }
+      return await running.value
+    }
+  }
+
   public enum NativeStubOverride {
     /// The stubs the Developer mode menu offers: every stub an override may
     /// name on this Mac (`bypassCandidates`), listed for this board or not,

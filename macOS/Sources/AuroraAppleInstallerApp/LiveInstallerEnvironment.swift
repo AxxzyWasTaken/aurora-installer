@@ -26,11 +26,11 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
   private var stagingRequirements = [String: UInt64]()
   /// The developer's macOS stub override for this session, resolved against
   /// this Mac's policy entries when the session starts, or why it can't be.
-  /// A request the policy doesn't know waits in `customStubRequest` until
-  /// Apple's catalog is asked, before the Mac is inspected.
+  /// A request the policy doesn't know is looked up once in `customStub`
+  /// (Apple's catalog) before the Mac is inspected.
   private var stubOverride: StubOverrideChoice?
   private var stubOverrideRefusal: String?
-  private var customStubRequest: String?
+  private let customStub: CustomStubResolution?
   /// The override's warning is logged once per session, not per size change.
   private var loggedStubOverrideWarning: String?
 
@@ -55,7 +55,12 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
     let resolution = Self.resolveStubOverride(stubVersion)
     stubOverride = resolution.choice
     stubOverrideRefusal = resolution.refusal
-    customStubRequest = resolution.custom
+    customStub = resolution.custom.map { request in
+      CustomStubResolution(request: request) { request in
+        let device = try AppleSiliconHostInspector().inspectIdentity().deviceIdentifier
+        return try await NativeStubOverride.customChoice(request, deviceIdentifier: device)
+      }
+    }
     injectedStagingEstimate = stagingEstimate
     injectedStartupCheck = startupCheck
     self.macOSFreeBytes = macOSFreeBytes
@@ -89,27 +94,26 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
     }
   }
 
-  /// Resolves a pending Custom request against Apple's catalog, once. A
-  /// failure becomes the plan's refusal.
+  /// Resolves a pending Custom request against Apple's catalog. The lookup
+  /// runs once; every caller applies its one result, so a refusal or a stub
+  /// is published once and never replaced by a different one.
   private func settleCustomStub() async {
-    guard let request = lock.withLock({ customStubRequest }) else { return }
-    do {
-      let device = try AppleSiliconHostInspector().inspectIdentity().deviceIdentifier
-      let choice = try await NativeStubOverride.customChoice(request, deviceIdentifier: device)
+    guard let customStub else { return }
+    let result = await customStub.value()
+    let first: Bool = lock.withLock {
+      guard stubOverride == nil, stubOverrideRefusal == nil else { return false }
+      switch result {
+      case .success(let choice): stubOverride = choice
+      case .failure(let error):
+        stubOverrideRefusal =
+          (error as? NativeStubOverrideError)?.message
+          ?? (error as? LocalizedError)?.errorDescription ?? "\(error)"
+      }
+      return true
+    }
+    if first, case .success(let choice) = result {
       InstallerLog.progress(
         "Custom macOS stub: \(choice.title) from Apple's catalog, \(choice.sourceURL ?? "")")
-      lock.withLock {
-        stubOverride = choice
-        customStubRequest = nil
-      }
-    } catch {
-      let message =
-        (error as? NativeStubOverrideError)?.message
-        ?? (error as? LocalizedError)?.errorDescription ?? "\(error)"
-      lock.withLock {
-        stubOverrideRefusal = message
-        customStubRequest = nil
-      }
     }
   }
 

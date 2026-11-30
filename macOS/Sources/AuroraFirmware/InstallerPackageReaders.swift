@@ -34,15 +34,27 @@ public struct FirmwareRangeSlice: FirmwareRangeReading {
     try require(
       offset >= 0 && count >= 0 && offset <= sizeBytes && count <= sizeBytes - offset,
       "Read past the end of a range slice.")
-    return try await base.read(offset: self.offset + offset, count: count)
+    return try await readExactly(base, self.offset + offset, count)
   }
 }
 
+/// The largest single read these readers ask of their source: the HTTP
+/// range reader refuses more than 8 MiB at once.
+let installerPackageReadBytes = 4 << 20
+
+/// `count` bytes at `offset`, asked of the source in reads of at most
+/// `installerPackageReadBytes`.
 private func readExactly(_ source: any FirmwareRangeReading, _ offset: Int, _ count: Int)
   async throws -> Data
 {
-  let data = try await source.read(offset: offset, count: count)
-  try require(data.count == count, "Short read from an installer package source.")
+  var data = Data()
+  data.reserveCapacity(count)
+  while data.count < count {
+    let piece = min(installerPackageReadBytes, count - data.count)
+    let bytes = try await source.read(offset: offset + data.count, count: piece)
+    try require(bytes.count == piece, "Short read from an installer package source.")
+    data.append(bytes)
+  }
   return data
 }
 

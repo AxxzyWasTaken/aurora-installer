@@ -150,6 +150,36 @@
       XCTAssertNil(plain.sourceURL)
     }
 
+    func testOverlappingCustomLookupsResolveOnce() async throws {
+      final class Calls: @unchecked Sendable {
+        let lock = NSLock()
+        var count = 0
+      }
+      let calls = Calls()
+      let url =
+        "https://swcdn.apple.com/content/downloads/57/06/142-52990-A_M5PDCSKEVA/"
+        + "zkg1s5t3ro2xe0lskvh7wyyc6cf37j4i4f/InstallAssistant.pkg"
+      let resolution = CustomStubResolution(request: "27.2.1") { request in
+        let call = calls.lock.withLock { () -> Int in
+          calls.count += 1
+          return calls.count
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        // A second lookup, if one ran, would answer differently.
+        return StubOverrideChoice(
+          version: request, build: call == 1 ? "26B131" : "26B999", sourceURL: url)
+      }
+      let results = await withTaskGroup(of: String?.self) { group in
+        for _ in 0..<8 { group.addTask { try? await resolution.value().get().build } }
+        var builds = [String?]()
+        for await build in group { builds.append(build) }
+        return builds
+      }
+      XCTAssertEqual(Set(results), ["26B131"])
+      XCTAssertEqual(calls.count, 1)
+      XCTAssertEqual(try await resolution.value().get().build, "26B131")
+    }
+
     func testAnUnknownOverrideOrOneBelowTheChipIsRefused() throws {
       let policy = try NativeInspectionPolicy.sealed()
       let known = try NativeStubOverride.bypassCandidates(

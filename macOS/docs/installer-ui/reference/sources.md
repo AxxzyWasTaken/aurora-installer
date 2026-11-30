@@ -1,24 +1,24 @@
 # Sources
 
-Fetched 2026-11-30. HIG pages are the JSON behind developer.apple.com/design/human-interface-guidelines, flattened to text in the lane's notes (`hig-src/<page>.txt`, not in this repo).
+Fetched 2026-11-30 from developer.apple.com/design/human-interface-guidelines.
 
 ## Apple Human Interface Guidelines
 
-- Onboarding: https://developer.apple.com/design/human-interface-guidelines/onboarding ("fast, fun, and optional"; keep licensing out of onboarding). `hig-src/onboarding.txt`
-- Layout: https://developer.apple.com/design/human-interface-guidelines/layout. `hig-src/layout.txt`
-- Typography (built-in text styles, macOS sizes; headline is 13 bold): https://developer.apple.com/design/human-interface-guidelines/typography. `hig-src/typography.txt`
-- Color and Dark Mode (semantic colours, app accent colour): https://developer.apple.com/design/human-interface-guidelines/color, …/dark-mode. `hig-src/color.txt`, `dark-mode.txt`
-- Buttons (default button responds to Return; no primary role for destructive actions; ellipsis rule; prefer a visible bezel): https://developer.apple.com/design/human-interface-guidelines/buttons. `hig-src/buttons.txt`
-- Alerts (sentence-case titles; caution symbol sparingly; avoid OK): https://developer.apple.com/design/human-interface-guidelines/alerts. `hig-src/alerts.txt`
-- Sheets (one at a time, brief, resizable when content is long): https://developer.apple.com/design/human-interface-guidelines/sheets. `hig-src/sheets.txt`
-- Windows (keep window controls): https://developer.apple.com/design/human-interface-guidelines/windows. `hig-src/windows.txt`
-- The menu bar (About item, Help menu, title-style menu titles, custom shortcuts only when needed): https://developer.apple.com/design/human-interface-guidelines/the-menu-bar. `hig-src/the-menu-bar.txt`
-- Progress indicators (determinate when possible; avoid vague "loading"): https://developer.apple.com/design/human-interface-guidelines/progress-indicators. `hig-src/progress-indicators.txt`
-- Loading (show something at once; say how long): https://developer.apple.com/design/human-interface-guidelines/loading. `hig-src/loading.txt`
-- Motion (purposeful, brief, optional, cancellable; avoid motion on frequent interactions; avoid ~0.2 Hz oscillation): https://developer.apple.com/design/human-interface-guidelines/motion. `hig-src/motion.txt`
-- Accessibility (contrast table 4.5:1 to 17 pt; Reduce Motion: replace movement with fades, avoid scale/blur; keyboard alone; more than colour): https://developer.apple.com/design/human-interface-guidelines/accessibility. `hig-src/accessibility.txt`
-- Writing (consistent terms list; action-oriented; clear error messages; next steps on blank screens): https://developer.apple.com/design/human-interface-guidelines/writing. `hig-src/writing.txt`
-- Toggles: https://developer.apple.com/design/human-interface-guidelines/toggles. `hig-src/toggles.txt`
+- Onboarding: https://developer.apple.com/design/human-interface-guidelines/onboarding ("fast, fun, and optional"; keep licensing out of onboarding).
+- Layout: https://developer.apple.com/design/human-interface-guidelines/layout.
+- Typography (built-in text styles, macOS sizes; headline is 13 bold): https://developer.apple.com/design/human-interface-guidelines/typography.
+- Color and Dark Mode (semantic colours, app accent colour): https://developer.apple.com/design/human-interface-guidelines/color, …/dark-mode.
+- Buttons (default button responds to Return; no primary role for destructive actions; ellipsis rule; prefer a visible bezel): https://developer.apple.com/design/human-interface-guidelines/buttons.
+- Alerts (sentence-case titles; caution symbol sparingly; avoid OK): https://developer.apple.com/design/human-interface-guidelines/alerts.
+- Sheets (one at a time, brief, resizable when content is long): https://developer.apple.com/design/human-interface-guidelines/sheets.
+- Windows (keep window controls): https://developer.apple.com/design/human-interface-guidelines/windows.
+- The menu bar (About item, Help menu, title-style menu titles, custom shortcuts only when needed): https://developer.apple.com/design/human-interface-guidelines/the-menu-bar.
+- Progress indicators (determinate when possible; avoid vague "loading"): https://developer.apple.com/design/human-interface-guidelines/progress-indicators.
+- Loading (show something at once; say how long): https://developer.apple.com/design/human-interface-guidelines/loading.
+- Motion (purposeful, brief, optional, cancellable; avoid motion on frequent interactions; avoid ~0.2 Hz oscillation): https://developer.apple.com/design/human-interface-guidelines/motion.
+- Accessibility (contrast table 4.5:1 to 17 pt; Reduce Motion: replace movement with fades, avoid scale/blur; keyboard alone; more than colour): https://developer.apple.com/design/human-interface-guidelines/accessibility.
+- Writing (consistent terms list; action-oriented; clear error messages; next steps on blank screens): https://developer.apple.com/design/human-interface-guidelines/writing.
+- Toggles: https://developer.apple.com/design/human-interface-guidelines/toggles.
 - Keyboard shortcuts (standard shortcuts we must not reuse, e.g. ⌥⌘D shows/hides the Dock): https://developer.apple.com/design/human-interface-guidelines/keyboards
 - Apple Style Guide, title-style capitalization (articles, coordinating conjunctions and prepositions of four or fewer letters stay lowercase): https://support.apple.com/guide/applestyleguide/
 
@@ -37,7 +37,7 @@ Fetched 2026-11-30. HIG pages are the JSON behind developer.apple.com/design/hum
 ## Copy
 
 - blader/humanizer (MIT) at a32f244, untrusted, read as data; not vendored here. Its patterns come from Wikipedia's "Signs of AI writing": https://github.com/blader/humanizer, https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing
-- HIG Writing (above) and the lane's HIG audit copy table (lane notes, not in this repo).
+- HIG Writing (above).
 
 ## Aurora sources
 
@@ -45,4 +45,4 @@ Fetched 2026-11-30. HIG pages are the JSON behind developer.apple.com/design/hum
 - Recovery link check: `macOS/Recovery/build-app.sh` (otool allow-list) and `macOS/Recovery/README.md` (no Swift AppKit overlay in the 13.5 stub).
 - Installer brand assets: `macOS/Resources/AuroraLogo.png` (the master mark), `macOS/Resources/BrandSources/manifest.json`, `macOS/Packaging/DistributionIcons/provenance.json`.
 - Aura proxy behaviour: `aurora-silicon/aura` `docs/boot-options.md`, `src/stage1_config.h`.
-- Ryan's brief, photos (2026-11-30) and mockups (2026-12-01), kept in the lane's notes.
+- The project owner's design review and mockups (2026-11-30 to 2026-12-01), summarised in `installer-ui-flow.md`.

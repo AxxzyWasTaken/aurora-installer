@@ -9,7 +9,7 @@ Rules for every screen of Aurora Installer: Stage 1 (SwiftUI app, macOS 15, `mac
 
 "Stage 1" and "Stage 2" in this skill mean the two installer apps. Aura's boot stages are always written "Aura Stage 1" and "Aura Stage 2".
 
-Where it lives: `macOS/docs/installer-ui/` in the repo, with the flow at `macOS/docs/installer-ui-flow.md`. Not under `.claude/skills/`: the aurora-agent-policy workflow removes `.claude/` directories. Point your agent at this file.
+Where it lives: `macOS/docs/installer-ui/`, with the flow at `macOS/docs/installer-ui-flow.md`.
 
 Reference files: [tokens](reference/tokens.md) (exact values) · [components](reference/components.md) · [copy](reference/copy.md) · [motion](reference/motion.md) · [distro modules](reference/distro-module.md) · [sources](reference/sources.md). Flow and screen map: [installer-ui-flow](../installer-ui-flow.md).
 

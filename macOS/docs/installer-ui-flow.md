@@ -129,7 +129,7 @@ Leave Developer Mode and the Installation > Developer Mode item are disabled whi
 
 Removal: Erase… lists proxy stubs like any installation.
 
-### What the backend still needs (owners: INSTALLER-ALPHA27 for the installer, aura owners for Aura Stage 1; not designed here)
+### What the backend still needs (installer engine and aura Stage 1 work; not designed here)
 
 1. A stub-only plan and engine operation: stub container + ESP, no Linux partitions, no distro payload.
 2. An Aura Stage 1 source for a distro-less install (an aura release asset or a "proxy kit" catalog entry) with the `aura-proxy` ESP file in place.

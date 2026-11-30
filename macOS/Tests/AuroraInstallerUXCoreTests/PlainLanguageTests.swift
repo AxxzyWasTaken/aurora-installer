@@ -724,6 +724,24 @@
       XCTAssertEqual(PlainLanguage.recoverySteps(for: []), steps)
     }
 
+    func testRecoveryStepsNameTheInstalledVolume() {
+      let steps = PlainLanguage.recoverySteps(for: [], volumeName: "Aurora Fedora Remix")
+      XCTAssertEqual(steps.map(\.title), PlainLanguage.recoverySteps(for: []).map(\.title))
+      XCTAssertEqual(
+        steps.last?.detail,
+        "Choose Aurora Fedora Remix, then Finish Installation, and sign in with your macOS account."
+      )
+    }
+
+    func testShutdownConfirmationIsOneShortLinePerStep() {
+      let lines = PlainLanguage.shutdownConfirmationBody(volumeName: "Aurora Fedora Remix")
+        .split(separator: "\n")
+      XCTAssertEqual(lines.count, 4)
+      XCTAssertEqual(lines.first, "Save your work first.")
+      XCTAssertEqual(lines[2], "Choose Aurora Fedora Remix, then Finish Installation.")
+      XCTAssertTrue(PlainLanguage.shutdownConfirmationBody().contains("Choose Aurora, then"))
+    }
+
     func testKnownErrorsMapToDistinctHeadlinesAndKeepTechnicalDetail() {
       let errors: [any Error] = [
         EngineXPCSubmissionError.machineOwnerCredentialsRejected,

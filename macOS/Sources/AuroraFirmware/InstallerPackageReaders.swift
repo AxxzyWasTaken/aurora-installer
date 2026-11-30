@@ -107,7 +107,8 @@ public struct XARArchive: Sendable {
     var members = [String: Member]()
     for file in parsed {
       try require(
-        file.offset >= 0 && file.length >= 0 && heap + file.offset <= source.sizeBytes
+        file.offset >= 0 && file.length >= 0 && file.offset <= source.sizeBytes
+          && file.length <= source.sizeBytes && heap + file.offset <= source.sizeBytes
           && file.length <= source.sizeBytes - heap - file.offset,
         "xar member is outside the archive.")
       try require(members[file.name] == nil, "Duplicate xar member.")
@@ -214,6 +215,8 @@ public final class UDIFDiskImage: FirmwareRangeReading, @unchecked Sendable {
   static let comment: UInt32 = 0x7FFF_FFFE
   static let end: UInt32 = 0xFFFF_FFFF
   static let chunkCap = 64 << 20
+  /// 64 TiB: far beyond any installer image, far below Int.max.
+  static let limit = 1 << 46
 
   public let sizeBytes: Int
   let chunks: [Chunk]
@@ -227,6 +230,7 @@ public final class UDIFDiskImage: FirmwareRangeReading, @unchecked Sendable {
     let koly = try await readExactly(source, source.sizeBytes - 512, 512)
     try require(koly.prefix(4) == Data("koly".utf8), "No UDIF trailer: not a disk image.")
     let dataForkOffset = try koly.bigEndian(0x18, 8)
+    try require(dataForkOffset <= source.sizeBytes, "Invalid UDIF data fork offset.")
     let xmlOffset = try koly.bigEndian(0xD8, 8)
     let xmlLength = try koly.bigEndian(0xE0, 8)
     try require(
@@ -247,6 +251,8 @@ public final class UDIFDiskImage: FirmwareRangeReading, @unchecked Sendable {
       let first = try mish.bigEndian(8, 8)
       let base = try mish.bigEndian(24, 8)
       let count = try mish.bigEndian(200, 4)
+      // Every parsed position stays far below Int.max, so no sum overflows.
+      try require(first <= limit && base <= limit, "Invalid disk image block map.")
       try require(count <= 1 << 20 && mish.count >= 204 + 40 * count, "Invalid block map size.")
       for index in 0..<count {
         let at = 204 + 40 * index
@@ -259,11 +265,14 @@ public final class UDIFDiskImage: FirmwareRangeReading, @unchecked Sendable {
         let sectors = try mish.bigEndian(at + 16, 8)
         let offset = try mish.bigEndian(at + 24, 8)
         let length = try mish.bigEndian(at + 32, 8)
+        try require(
+          start <= limit && sectors <= limit / 512 && offset <= limit && length <= limit,
+          "Invalid disk image chunk.")
         // An empty chunk carries no data. Only a compressed chunk is held in
         // memory, so only it is capped.
         if sectors == 0 { continue }
         try require(
-          sectors > 0 && sectors <= Int.max / 1024 && (kind != zlib || sectors <= chunkCap / 512),
+          sectors > 0 && (kind != zlib || sectors <= chunkCap / 512),
           "Invalid disk image chunk size.")
         let fileOffset = dataForkOffset + base + offset
         if kind == raw || kind == zlib {
@@ -386,7 +395,7 @@ public struct GPTPartition: Equatable, Sendable {
       let first = try entry.littleEndian(32, 8)
       let last = try entry.littleEndian(40, 8)
       try require(
-        last >= first && (last + 1) * 512 <= disk.sizeBytes, "GPT partition is outside the disk.")
+        last >= first && last < disk.sizeBytes / 512, "GPT partition is outside the disk.")
       let nameBytes = try entry.slice(56, 72)
       let name =
         String(data: nameBytes, encoding: .utf16LittleEndian)?

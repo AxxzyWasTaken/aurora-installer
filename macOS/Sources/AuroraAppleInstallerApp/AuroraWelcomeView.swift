@@ -82,6 +82,7 @@ struct AuroraWelcomeView: View {
       Spacer(minLength: 0)
       Button("Continue", action: onContinue)
         .auroraPrimaryButton()
+        .keyboardShortcut(.defaultAction)
         .chooserFrame("continue", to: onLayoutFrame)
         .frame(minHeight: InstallerTheme.buttonHeight)
         .inPageColumn(alignment: .trailing)
@@ -196,7 +197,10 @@ struct AuroraWelcomeView: View {
         spacing: Space.l
       ) {
         ForEach(desktops) { desktop in
-          SelectionCard(selected: selection.desktop == desktop, label: desktop.title) {
+          SelectionCard(
+            selected: selection.desktop == desktop,
+            label: desktop.title + ", " + desktopDescription(desktop)
+          ) {
             selection.desktop = desktop
           } content: {
             VStack(alignment: .leading, spacing: Space.s) {
@@ -223,6 +227,8 @@ struct AuroraWelcomeView: View {
         selection.desktop = desktops[next]
         focusedDesktop = desktops[next]
       }
+      .accessibilityElement(children: .contain)
+      .accessibilityLabel("Desktop")
     }
   }
 
@@ -267,41 +273,64 @@ struct AuroraWelcomeView: View {
   }
 }
 
+/// One choice in a group of mutually exclusive cards: a button with the
+/// selected trait, the accent border and checkmark when chosen, and a keyboard
+/// focus ring that follows the card's rounded shape.
 private struct SelectionCard<Content: View>: View {
   let selected: Bool
   let label: String
   let action: () -> Void
   @ViewBuilder var content: () -> Content
-  @State private var hovered = false
 
   var body: some View {
     Button(action: action) {
-      content()
-        .background(
-          InstallerTheme.card, in: RoundedRectangle(cornerRadius: InstallerTheme.cardRadius)
-        )
-        .overlay {
-          RoundedRectangle(cornerRadius: InstallerTheme.cardRadius)
-            .strokeBorder(
-              selected
-                ? InstallerTheme.accent
-                : (hovered ? Color.primary.opacity(0.25) : InstallerTheme.separator),
-              lineWidth: selected ? 2 : 1)
-        }
-        .overlay(alignment: .topTrailing) {
-          if selected {
-            Image(systemName: "checkmark.circle.fill")
-              .imageScale(.large)
-              .symbolRenderingMode(.palette)
-              .foregroundStyle(.white, InstallerTheme.accent)
-              .padding(Space.s)
-              .accessibilityHidden(true)
-          }
-        }
-        .contentShape(RoundedRectangle(cornerRadius: InstallerTheme.cardRadius))
+      SelectionCardChrome(selected: selected, content: content)
     }
-    .buttonStyle(.plain).onHover { hovered = $0 }
+    .buttonStyle(.plain)
+    // The chrome draws a ring on the card's shape instead of the system's
+    // rectangle around the button's bounds.
+    .focusEffectDisabled()
     .accessibilityLabel(label).accessibilityAddTraits(selected ? .isSelected : [])
+  }
+}
+
+private struct SelectionCardChrome<Content: View>: View {
+  let selected: Bool
+  @ViewBuilder var content: () -> Content
+  @Environment(\.isFocused) private var focused
+  @State private var hovered = false
+  private let shape = RoundedRectangle(cornerRadius: InstallerTheme.cardRadius)
+
+  var body: some View {
+    content()
+      .background(InstallerTheme.card, in: shape)
+      .overlay {
+        shape.strokeBorder(
+          selected
+            ? InstallerTheme.accent
+            : (hovered ? Color.primary.opacity(0.25) : InstallerTheme.separator),
+          lineWidth: selected ? 2 : 1)
+      }
+      .overlay {
+        if focused {
+          RoundedRectangle(cornerRadius: InstallerTheme.cardRadius + 3)
+            .strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3)
+            .padding(-3)
+            .accessibilityHidden(true)
+        }
+      }
+      .overlay(alignment: .topTrailing) {
+        if selected {
+          Image(systemName: "checkmark.circle.fill")
+            .imageScale(.large)
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(.white, InstallerTheme.accent)
+            .padding(Space.s)
+            .accessibilityHidden(true)
+        }
+      }
+      .contentShape(shape)
+      .onHover { hovered = $0 }
   }
 }
 

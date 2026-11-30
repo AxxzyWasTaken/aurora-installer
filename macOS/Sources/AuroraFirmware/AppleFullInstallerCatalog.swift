@@ -115,8 +115,7 @@ public enum AppleFullInstallerCatalog {
 
   static func products(_ catalog: Data) throws -> [Product] {
     guard
-      let plist = try PropertyListSerialization.propertyList(from: catalog, format: nil)
-        as? [String: Any],
+      let plist = try xmlPropertyList(catalog) as? [String: Any],
       let products = plist["Products"] as? [String: Any]
     else { throw RestoreFailure("Apple's software catalog is not readable.") }
     var out = [Product]()

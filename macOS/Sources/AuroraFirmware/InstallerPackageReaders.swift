@@ -73,6 +73,23 @@ extension Data {
   }
 }
 
+/// An XML property list from untrusted bytes. Apple's Software Update
+/// catalog and a UDIF resource fork are always XML; refusing anything else
+/// keeps Foundation's binary and old-style (OpenStep) parsers away from
+/// arbitrary input.
+func xmlPropertyList(_ data: Data) throws -> Any {
+  let head = data.prefix(256).drop(while: { $0 == 0x20 || $0 == 0x09 || $0 == 0x0A || $0 == 0x0D })
+  let bom = Data([0xEF, 0xBB, 0xBF])
+  let text = head.starts(with: bom) ? head.dropFirst(3) : head
+  try require(
+    text.starts(with: Data("<?xml".utf8)) || text.starts(with: Data("<plist".utf8)),
+    "Not an XML property list.")
+  var format = PropertyListSerialization.PropertyListFormat.xml
+  let object = try PropertyListSerialization.propertyList(from: data, format: &format)
+  try require(format == .xml, "Not an XML property list.")
+  return object
+}
+
 // MARK: - xar (.pkg)
 
 /// The top-level files of a xar archive (an installer package).
@@ -238,8 +255,7 @@ public final class UDIFDiskImage: FirmwareRangeReading, @unchecked Sendable {
       "Invalid UDIF resource bounds.")
     let xml = try await readExactly(source, xmlOffset, xmlLength)
     guard
-      let plist = try PropertyListSerialization.propertyList(from: xml, format: nil)
-        as? [String: Any],
+      let plist = try xmlPropertyList(xml) as? [String: Any],
       let fork = plist["resource-fork"] as? [String: Any],
       let blkx = fork["blkx"] as? [[String: Any]]
     else { throw RestoreFailure("Disk image has no block map.") }

@@ -5,7 +5,7 @@
 ## What the writer guarantees
 
 - It claims the block device with `O_RDWR|O_EXCL` for the whole write interval: no write runs on a mounted or already-claimed device, and nothing can mount it meanwhile.
-- Every file goes in as a temp, is read back and compared, then renamed to its final name. A failure at any point removes the temp, and the final if the rename took effect even though the command reported a failure. If that cleanup cannot be verified, the writer raises and says the state is unknown or incomplete; it never reports a clean state it has not checked.
+- Every file goes in as a temp, is read back and compared, then renamed to its final name. A failure at any point removes the temp. It removes the final only with evidence it is ours (the rename was attempted, the temp moved, the final holds exactly our bytes), so a final written by anything else is kept. If ownership or the cleanup cannot be verified, the writer raises and says the state is unknown or incomplete; it never reports a clean state it has not checked.
 - It never overwrites an existing name and refuses to run over a stale temp.
 - `remove()` refuses any file of the blessed generation and refuses to run without a valid blessed nonce hash (48 bytes or 96 hex digits), so a rollback cannot delete the policy iBoot currently boots. `residue()` lists anything left of a proposed generation and raises if the group cannot be listed, so a rollback is only called clean after a real check.
 

@@ -136,7 +136,7 @@ class Iscp:
     def put(self, vgid, name, data):
         """Write one file crash-safely and publish it by rename. Returns the first 12 hex digits of its sha256.
         Refuses if the final name already exists. On any error the temp, and the final if the rename took effect
-        (even when the rename command itself reported a failure), are removed and the error is re-raised. If
+        (even when the rename command itself reported a failure) when it provably holds our bytes, are removed and the error is re-raised. If
         that cleanup cannot be verified, IscpError says the state is UNKNOWN or INCOMPLETE instead."""
         self._require_excl()
         if not UUID_RE.match(vgid) or not LPNH_RE.match(name):
@@ -149,36 +149,49 @@ class Iscp:
         tmp = f"{d}/{tmp_name}"
         if tmp_name in existing:
             raise IscpError("stale temp file present; inspect by hand")
+        renamed = False  # set just before the rename: only then can a final name be ours
         try:
             self._ok(["create", "0644", tmp, VOLUME, self.dev])
             self._ok(["write", "0", tmp, VOLUME, self.dev], data)
             back = self.cat(tmp)
             if back != data:
                 raise IscpError(f"read-back mismatch on temp ({len(back)} != {len(data)} B)")
+            renamed = True
             self._ok(["mv", tmp, f"{d}/{name}", VOLUME, self.dev])
             final = self.cat(f"{d}/{name}")
             if final != data:
                 raise IscpError("read-back mismatch after rename")
         except Exception as err:
-            self._undo_put(vgid, d, name, tmp, err)
+            self._undo_put(vgid, d, name, tmp, data, renamed, err)
             raise
         h = hashlib.sha256(data).hexdigest()[:12]
         self.log(f"iscp: wrote {name[:8]}..{name[96:]} {len(data)} B sha {h}")
         return h
 
-    def _undo_put(self, vgid, d, name, tmp, err):
-        """Remove whatever a failed put() left. The final name was absent when put() started and the device is
-        held exclusively, so a final present now came from this put(), even if the rename subprocess reported a
-        failure or timed out after the rename took effect. Raises IscpError (chained to err) if the state cannot
-        be listed or a leftover cannot be removed, so the caller never mistakes an unknown state for a clean one."""
+    def _undo_put(self, vgid, d, name, tmp, data, renamed, err):
+        """Remove what a failed put() left, and nothing else. Our temp is always ours. A final name is treated as
+        ours only with evidence: the rename was attempted, the temp is gone (it moved) and the final holds exactly
+        our bytes. A final that fails any of these is preserved; if the rename was attempted and ownership cannot
+        be shown, or the group cannot be listed, or a removal does not take, IscpError (chained to err) says the
+        state is UNKNOWN or INCOMPLETE, so the caller never mistakes an unchecked state for a clean one."""
+        tmp_name = tmp.rsplit("/", 1)[1]
         try:
             present = self.names(vgid)
         except Exception as e:
             raise IscpError(f"put failed ({err!r}) and the group cannot be listed: state UNKNOWN") from e
-        problems = []
-        for leftover_name in (name, tmp.rsplit("/", 1)[1]):
-            if leftover_name not in present:
-                continue
+        problems, mine = [], []
+        if tmp_name in present:
+            mine.append(tmp_name)
+        if renamed and name in present and tmp_name not in present:
+            try:
+                owned = self.cat(f"{d}/{name}") == data
+            except Exception as e:
+                raise IscpError(f"put failed ({err!r}); {name[:12]} present, its content unreadable: state UNKNOWN") from e
+            if owned:
+                mine.append(name)
+            else:
+                problems.append(f"{name[:12]} present with other content after the rename: preserved, state UNKNOWN")
+        for leftover_name in mine:
             try:
                 self._ok(["rm", f"{d}/{leftover_name}", VOLUME, self.dev])
                 if leftover_name in self.names(vgid):

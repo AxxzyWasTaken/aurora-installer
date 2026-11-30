@@ -20,9 +20,11 @@ def make_fake_apfuse(fail_on=None, fail_after=None):
     fail_on (a verb, e.g. 'write') makes that command return nonzero once (mid-operation failure)."""
     store = {}
     state = {"fail_on": fail_on, "fail_after": fail_after}
+    calls = []
 
     def run(args, data=None):
         cmd = args[0]
+        calls.append(cmd)
         pos = [a for a in args[1:] if not a.startswith("--")]  # drop --volume=.. and dev path tail
         # the device path is the last positional; strip it
         if cmd == state["fail_on"]:
@@ -45,7 +47,9 @@ def make_fake_apfuse(fail_on=None, fail_after=None):
         if cmd == "mv":
             src, dst = pos[0], pos[1]
             store[dst] = store.pop(src)
-            if state["fail_after"] == "mv":
+            if state["fail_after"] in ("mv", "mv-other-bytes"):
+                if state["fail_after"] == "mv-other-bytes":
+                    store[dst] = b"OTHER"
                 state["fail_after"] = None
                 return 1, b"", b"rename reported failure after taking effect"
             return 0, b"", b""
@@ -57,6 +61,7 @@ def make_fake_apfuse(fail_on=None, fail_after=None):
             return 0, b"", b""
         return 1, b"", f"unhandled {cmd}".encode()
 
+    run.calls = calls
     return run, store
 
 
@@ -189,6 +194,46 @@ def test_remove_refuses_malformed_blessed():
         assert f"/{VG}/LocalPolicy/{BLESSED}.img4" in store
         io.release_exclusive()
 
+
+def test_failed_put_preserves_unrelated_final():
+    # create fails, no rename is attempted, and a final appears meanwhile (another writer): it must survive
+    run, store = make_fake_apfuse(fail_on="create")
+    with tempfile.NamedTemporaryFile() as dev:
+        io = isc.Iscp(dev.name, "/bin/true", run=run, log=lambda *a: None)
+        io.acquire_exclusive()
+        real_names = io.names
+
+        def names_then_foreign(vgid):
+            out = real_names(vgid)
+            if "create" in run.calls:
+                store[f"/{VG}/LocalPolicy/{NEWLPNH}.img4"] = b"FOREIGN"
+            return out | ({f"{NEWLPNH}.img4"} if "create" in run.calls else set())
+
+        io.names = names_then_foreign
+        try:
+            io.put(VG, f"{NEWLPNH}.img4", b"POLICY")
+            raise AssertionError("put should have failed on create")
+        except isc.IscpError:
+            pass
+        assert "mv" not in run.calls and "rm" not in run.calls, run.calls
+        assert store.get(f"/{VG}/LocalPolicy/{NEWLPNH}.img4") == b"FOREIGN"
+        io.release_exclusive()
+
+
+def test_ambiguous_rename_without_ownership_is_unknown():
+    # the rename was attempted but the final does not hold our bytes: keep it and report UNKNOWN
+    run, store = make_fake_apfuse(fail_after="mv-other-bytes")
+    with tempfile.NamedTemporaryFile() as dev:
+        io = isc.Iscp(dev.name, "/bin/true", run=run, log=lambda *a: None)
+        io.acquire_exclusive()
+        try:
+            io.put(VG, f"{NEWLPNH}.img4", b"POLICY")
+            raise AssertionError("put should have failed on the rename")
+        except isc.IscpError as e:
+            assert "UNKNOWN" in str(e), e
+        assert store.get(f"/{VG}/LocalPolicy/{NEWLPNH}.img4") == b"OTHER"
+        io.release_exclusive()
+
 class IscpGuards(unittest.TestCase):
     def test_no_write_without_exclusive(self):
         test_no_write_without_exclusive()
@@ -213,6 +258,12 @@ class IscpGuards(unittest.TestCase):
 
     def test_remove_refuses_malformed_blessed(self):
         test_remove_refuses_malformed_blessed()
+
+    def test_failed_put_preserves_unrelated_final(self):
+        test_failed_put_preserves_unrelated_final()
+
+    def test_ambiguous_rename_without_ownership_is_unknown(self):
+        test_ambiguous_rename_without_ownership_is_unknown()
 
 
 if __name__ == "__main__":

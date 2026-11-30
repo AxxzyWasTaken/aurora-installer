@@ -81,13 +81,14 @@
   }
 
   public enum NativeStubOverride {
-    /// The stubs the sealed policy knows for this Mac, in policy order.
-    /// Empty when this Mac has fewer than two, so there is nothing to pick,
-    /// or when its facts can't be read.
+    /// The stubs the Developer mode menu offers: every stub an override may
+    /// name on this Mac (`bypassCandidates`), listed for this board or not,
+    /// in policy order. Empty when there are fewer than two, so there is
+    /// nothing to pick, or when this Mac's facts can't be read.
     public static func candidates(deviceIdentifier: String) -> [StubOverrideChoice] {
       guard let hardware = try? NativeInspectionHardware.live(),
         let policy = try? NativeInspectionPolicy.sealed(),
-        let known = try? candidates(
+        let known = try? bypassCandidates(
           deviceIdentifier: deviceIdentifier, hardware: hardware, policy: policy),
         known.count > 1
       else { return [] }

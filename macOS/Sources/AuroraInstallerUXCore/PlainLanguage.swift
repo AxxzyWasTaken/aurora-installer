@@ -1343,6 +1343,35 @@
 
     // MARK: Formatting
 
+    /// A message as one line per sentence, so a short page shows one idea per
+    /// line instead of a paragraph. A line ends only where a sentence does and
+    /// the next starts with a capital letter or a digit; every word is kept.
+    public static func messageLines(_ text: String) -> [String] {
+      let characters = Array(text)
+      var lines: [String] = []
+      var line = ""
+      var index = 0
+      while index < characters.count {
+        let character = characters[index]
+        line.append(character)
+        index += 1
+        guard ".?!".contains(character) else { continue }
+        // A closing bracket or quote stays with its sentence.
+        while index < characters.count, ")”’\"".contains(characters[index]) {
+          line.append(characters[index])
+          index += 1
+        }
+        guard index + 1 < characters.count, characters[index] == " ",
+          characters[index + 1].isUppercase || characters[index + 1].isNumber
+        else { continue }
+        lines.append(line)
+        line = ""
+        index += 1
+      }
+      lines.append(line)
+      return lines.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
     /// Whole-number sizes: "137 GB", "18 MB". Decimal places only add noise
     /// at the scale people choose disk space in.
     public static func bytes(_ value: UInt64) -> String {

@@ -6,6 +6,34 @@
   @testable import AuroraInstallerUXCore
 
   final class PlainLanguageTests: XCTestCase {
+    func testAMessageShowsOneSentencePerLineAndKeepsEveryWord() {
+      let detail =
+        "macOS stub 27.2 is not one this Mac’s policy knows. Choose one of: macOS 13.5 (22G74). The disk wasn’t changed."
+      XCTAssertEqual(
+        PlainLanguage.messageLines(detail),
+        [
+          "macOS stub 27.2 is not one this Mac’s policy knows.",
+          "Choose one of: macOS 13.5 (22G74).", "The disk wasn’t changed.",
+        ])
+      XCTAssertEqual(PlainLanguage.messageLines(detail).joined(separator: " "), detail)
+      XCTAssertEqual(
+        PlainLanguage.messageLines(
+          "Install any update in Software Update. If there’s none, reinstall macOS 13.5 from Recovery."
+        ),
+        [
+          "Install any update in Software Update.",
+          "If there’s none, reinstall macOS 13.5 from Recovery.",
+        ])
+      // Version numbers, a lowercase continuation and one sentence stay whole.
+      XCTAssertEqual(
+        PlainLanguage.messageLines("Free up 3.7 GB, then try again."),
+        ["Free up 3.7 GB, then try again."])
+      XCTAssertEqual(
+        PlainLanguage.messageLines("Update to 26.6.2. macOS keeps your files."),
+        ["Update to 26.6.2. macOS keeps your files."])
+      XCTAssertEqual(PlainLanguage.messageLines(""), [])
+    }
+
     func testDiskAccountingPreservesOtherStorageAndNamesTheActualAllocationSource() {
       let billion: UInt64 = 1_000_000_000
       for (source, macOS, other, free) in [

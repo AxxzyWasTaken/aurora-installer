@@ -35,6 +35,10 @@ def make_fake_apfuse(fail_on=None, fail_after=None):
             return 0, lines.encode(), b""
         if cmd == "create":
             path = pos[1]
+            if state["fail_after"] == "create-collision":
+                state["fail_after"] = None
+                store[path] = b"OTHER CALLER"
+                return 1, b"", b"exists"
             store[path] = b""
             return 0, b"", b""
         if cmd == "write":
@@ -234,6 +238,22 @@ def test_ambiguous_rename_without_ownership_is_unknown():
         assert store.get(f"/{VG}/LocalPolicy/{NEWLPNH}.img4") == b"OTHER"
         io.release_exclusive()
 
+
+def test_create_collision_preserves_foreign_temp():
+    # another caller's temp appears and our create reports a collision: that temp must survive
+    run, store = make_fake_apfuse(fail_after="create-collision")
+    with tempfile.NamedTemporaryFile() as dev:
+        io = isc.Iscp(dev.name, "/bin/true", run=run, log=lambda *a: None)
+        io.acquire_exclusive()
+        try:
+            io.put(VG, f"{NEWLPNH}.img4", b"POLICY")
+            raise AssertionError("put should have failed on create")
+        except isc.IscpError as e:
+            assert "UNKNOWN" in str(e), e
+        assert "rm" not in run.calls, run.calls
+        assert store.get(f"/{VG}/LocalPolicy/.lnx-{NEWLPNH[:8]}-img4.tmp") == b"OTHER CALLER"
+        io.release_exclusive()
+
 class IscpGuards(unittest.TestCase):
     def test_no_write_without_exclusive(self):
         test_no_write_without_exclusive()
@@ -264,6 +284,9 @@ class IscpGuards(unittest.TestCase):
 
     def test_ambiguous_rename_without_ownership_is_unknown(self):
         test_ambiguous_rename_without_ownership_is_unknown()
+
+    def test_create_collision_preserves_foreign_temp(self):
+        test_create_collision_preserves_foreign_temp()
 
 
 if __name__ == "__main__":

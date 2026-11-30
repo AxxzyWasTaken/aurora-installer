@@ -149,9 +149,10 @@ class Iscp:
         tmp = f"{d}/{tmp_name}"
         if tmp_name in existing:
             raise IscpError("stale temp file present; inspect by hand")
-        renamed = False  # set just before the rename: only then can a final name be ours
+        created = renamed = False  # ownership evidence for cleanup: our create succeeded / our rename was attempted
         try:
             self._ok(["create", "0644", tmp, VOLUME, self.dev])
+            created = True
             self._ok(["write", "0", tmp, VOLUME, self.dev], data)
             back = self.cat(tmp)
             if back != data:
@@ -162,18 +163,19 @@ class Iscp:
             if final != data:
                 raise IscpError("read-back mismatch after rename")
         except Exception as err:
-            self._undo_put(vgid, d, name, tmp, data, renamed, err)
+            self._undo_put(vgid, d, name, tmp, data, created, renamed, err)
             raise
         h = hashlib.sha256(data).hexdigest()[:12]
         self.log(f"iscp: wrote {name[:8]}..{name[96:]} {len(data)} B sha {h}")
         return h
 
-    def _undo_put(self, vgid, d, name, tmp, data, renamed, err):
-        """Remove what a failed put() left, and nothing else. Our temp is always ours. A final name is treated as
-        ours only with evidence: the rename was attempted, the temp is gone (it moved) and the final holds exactly
-        our bytes. A final that fails any of these is preserved; if the rename was attempted and ownership cannot
-        be shown, or the group cannot be listed, or a removal does not take, IscpError (chained to err) says the
-        state is UNKNOWN or INCOMPLETE, so the caller never mistakes an unchecked state for a clean one."""
+    def _undo_put(self, vgid, d, name, tmp, data, created, renamed, err):
+        """Remove what a failed put() left, and nothing else. Each path is deleted only with ownership evidence:
+        the temp only if our create succeeded; the final only if our rename was attempted, the temp is gone (it
+        moved) and the final holds exactly our bytes. Anything else is preserved. If a path is present whose
+        ownership cannot be shown, or the group cannot be listed, or a removal does not take, IscpError (chained
+        to err) says the state is UNKNOWN or INCOMPLETE, so the caller never mistakes an unchecked state for a
+        clean one."""
         tmp_name = tmp.rsplit("/", 1)[1]
         try:
             present = self.names(vgid)
@@ -181,7 +183,10 @@ class Iscp:
             raise IscpError(f"put failed ({err!r}) and the group cannot be listed: state UNKNOWN") from e
         problems, mine = [], []
         if tmp_name in present:
-            mine.append(tmp_name)
+            if created:
+                mine.append(tmp_name)
+            else:
+                problems.append(f"{tmp_name} present but our create did not succeed: preserved, state UNKNOWN")
         if renamed and name in present and tmp_name not in present:
             try:
                 owned = self.cat(f"{d}/{name}") == data

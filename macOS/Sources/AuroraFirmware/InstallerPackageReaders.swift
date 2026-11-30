@@ -708,3 +708,29 @@ public struct HFSPlusVolume: Sendable {
     }
   }
 }
+
+// MARK: - Full installer -> update archive
+
+public enum FullInstallerArchive {
+  static let assetFolder = "/com_apple_MobileAsset_MacSoftwareUpdate"
+
+  /// The one MobileAsset update archive inside a full installer package
+  /// (`InstallAssistant.pkg` -> `SharedSupport.dmg` -> HFS+), as a range
+  /// source `IPSWArchive` opens like any update archive.
+  public static func updateArchive(_ package: any FirmwareRangeReading) async throws
+    -> any FirmwareRangeReading
+  {
+    let image = try await XARArchive.open(package).member("SharedSupport.dmg")
+    let disk = try await UDIFDiskImage.open(image)
+    let partitions = try await GPTPartition.list(disk)
+    let hfs = partitions.filter { $0.typeGUID == GPTPartition.hfsPlus }
+    try require(hfs.count == 1, "The installer image has no single HFS+ volume.")
+    let volume = try await HFSPlusVolume.open(
+      FirmwareRangeSlice(disk, offset: hfs[0].offset, count: hfs[0].sizeBytes))
+    let archives = try await volume.list(assetFolder).filter {
+      !$0.isFolder && $0.name.lowercased().hasSuffix(".zip")
+    }
+    try require(archives.count == 1, "The installer image has no single update archive.")
+    return try await volume.file(assetFolder + "/" + archives[0].name)
+  }
+}

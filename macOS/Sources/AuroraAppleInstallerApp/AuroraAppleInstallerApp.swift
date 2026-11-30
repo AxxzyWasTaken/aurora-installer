@@ -291,9 +291,15 @@ struct AuroraAppleInstallerApp: App {
         }
       }
       .id(generation)
-      .overlay(alignment: .top) {
-        if developerMode {
-          DeveloperModeBadge { setDeveloperMode(false) }.padding(.top, Space.s)
+      // Every masthead shows the Developer mode badge in its own row. A screen
+      // without one keeps the badge in a band above its content.
+      .environment(\.developerModeTurnOff, developerModeTurnOff)
+      .safeAreaInset(edge: .top, spacing: 0) {
+        if let developerModeTurnOff, !showsMasthead {
+          DeveloperModeBadge(onTurnOff: developerModeTurnOff)
+            .fixedSize()
+            .padding(.top, Space.s)
+            .frame(maxWidth: .infinity)
         }
       }
       .task(id: selection.profileID + channelCheck.uuidString) {
@@ -515,6 +521,24 @@ struct AuroraAppleInstallerApp: App {
   private var canToggleDeveloperMode: Bool {
     !removalNeedsReview && !showsRemoval && !removalBusy
       && (choosingSystem || liveSession?.canChangeChannel == true)
+  }
+
+  /// The badge's Turn off action while Developer mode is on, else `nil`.
+  private var developerModeTurnOff: (() -> Void)? {
+    guard developerMode else { return nil }
+    return { setDeveloperMode(false) }
+  }
+
+  /// Whether the screen on show draws an `InstallerMasthead`, and with it
+  /// the Developer mode badge.
+  private var showsMasthead: Bool {
+    if removalNeedsReview { return false }
+    #if DEBUG
+      if !simulation.heldScreen.isEmpty { return isSimulation }
+      return true
+    #else
+      return choosingSystem || !ProcessInfo.processInfo.arguments.contains("--simulate")
+    #endif
   }
 
   private var developerModeBinding: Binding<Bool> {

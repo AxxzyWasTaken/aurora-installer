@@ -48,7 +48,27 @@ struct InstallerMasthead: View {
   /// left by that margin puts the visible logo on the page column's edge.
   private static let markInset = markSize * 164 / 1024
 
+  /// Set while Developer mode is on; see `developerModeTurnOff`.
+  @Environment(\.developerModeTurnOff) private var developerModeTurnOff
+  /// The Developer mode badge's distance below the title row.
+  static let badgeSpacing: CGFloat = Space.s
+  /// The badge starts where the title's text does, under it.
+  static let badgeIndent = markSize + markSpacing - markInset
+
   var body: some View {
+    // The badge is a row of the masthead, never laid over it: a long title
+    // keeps its width, and nothing below the masthead moves under it.
+    VStack(alignment: .leading, spacing: Self.badgeSpacing) {
+      titleRow
+      if let developerModeTurnOff {
+        DeveloperModeBadge(onTurnOff: developerModeTurnOff)
+          .fixedSize()
+          .padding(.leading, Self.badgeIndent)
+      }
+    }
+  }
+
+  private var titleRow: some View {
     HStack(spacing: Space.l) {
       HStack(spacing: Self.markSpacing) {
         AuroraMark().frame(width: Self.markSize, height: Self.markSize)
@@ -87,4 +107,10 @@ struct InstallerMasthead: View {
     }
     .foregroundStyle(.primary)
   }
+}
+
+extension EnvironmentValues {
+  /// Turns Developer mode off. `nil` while Developer mode is off; while it is
+  /// on, every masthead shows the Developer mode badge with this action.
+  @Entry var developerModeTurnOff: (() -> Void)? = nil
 }

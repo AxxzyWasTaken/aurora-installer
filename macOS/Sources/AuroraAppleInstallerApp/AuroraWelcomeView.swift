@@ -234,24 +234,7 @@ struct AuroraWelcomeView: View {
 
   /// What each distribution's trademark terms ask a modified release to say.
   static func noticeMarkdown(for distribution: AuroraDistribution) -> String {
-    switch distribution {
-    case .fedora:
-      "Aurora Fedora Remix contains modified Fedora® software and is not provided or supported "
-        + "by the Fedora Project. Official Fedora is available at "
-        + "[fedoraproject.org](https://fedoraproject.org/). Fedora is a registered trademark of "
-        + "Red Hat, Inc., or its subsidiaries in the United States and other countries."
-    case .arch:
-      "Aurora Alarm is based on Arch Linux ARM and is not provided or endorsed by the "
-        + "Arch Linux or Arch Linux ARM projects."
-    case .nixos:
-      "Aurora NixOS is based on NixOS and is not provided or endorsed by the NixOS project."
-    case .omarchy:
-      "Omarchy Aurora combines Omarchy with Aurora's Arch Linux ARM hardware stack and is not "
-        + "provided or endorsed by the Omarchy project."
-    case .debian:
-      "Aurora, based on Debian testing, is not provided or endorsed by the Debian project. "
-        + "Debian is a registered trademark owned by Software in the Public Interest, Inc."
-    }
+    distribution.descriptor?.noticeMarkdown ?? ""
   }
 
   static func notice(for distribution: AuroraDistribution) -> AttributedString {
@@ -264,12 +247,7 @@ struct AuroraWelcomeView: View {
   }
 
   private func desktopDescription(_ desktop: AuroraDesktop) -> String {
-    switch desktop {
-    case .kde: "Familiar and customizable"
-    case .gnome: "Clean and focused"
-    case .minimal: "Lightweight shell"
-    case .hyprland: "Omarchy’s tiling desktop"
-    }
+    desktop.descriptor?.blurb ?? ""
   }
 }
 

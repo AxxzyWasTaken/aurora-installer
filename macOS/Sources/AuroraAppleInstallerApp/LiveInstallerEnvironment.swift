@@ -830,6 +830,8 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
           + "makes more space available")
     }
 
+    let developerInstallMode = preservingStage1 ? nil : DeveloperMode.shared.effectiveInstallMode
+    let developerStubName = preservingStage1 ? nil : DeveloperMode.shared.effectiveStubName
     let prepared = try await InstallerPlanPreparationCoordinator()
       .prepareExecution(
         InstallerPlanPreparationRequest(
@@ -841,7 +843,9 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
           requestedLengthBytes: requestedLengthBytes,
           validationTime: validationTime,
           previouslyAcceptedCatalog: previouslyAcceptedCatalog,
-          stubOverride: preservingStage1 ? nil : currentStubOverride
+          stubOverride: preservingStage1 ? nil : currentStubOverride,
+          developerInstallMode: developerInstallMode,
+          developerStubName: developerStubName
         )
       )
     let stubWarning =
@@ -870,6 +874,7 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
         "\(PlainLanguage.badge(for: channel)) · \(release.assets.payload.fileURL.lastPathComponent)"
     )
     display.stubOverrideNote = stubWarning
+    display.permitsHostProxy = developerInstallMode?.permitsHostProxy ?? false
     return .plan(display)
   }
 

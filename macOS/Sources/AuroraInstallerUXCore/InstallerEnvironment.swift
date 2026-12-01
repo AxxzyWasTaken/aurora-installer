@@ -151,6 +151,9 @@
     public private(set) var updatesBootLoader = false
     /// One line while a developer's macOS stub override is in effect.
     public var stubOverrideNote: String?
+    /// True when this plan writes the Developer-mode `aura-proxy` marker and
+    /// permits a USB host proxy window at Stage 1.
+    public var permitsHostProxy = false
 
     /// The same reset plan, used to update only the installation's boot loader.
     public func forBootLoaderUpdate() -> PlanDisplay {

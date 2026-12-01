@@ -9,7 +9,7 @@ Developer mode shows options that regular users never need. Press **Command-D** 
 | Release channels | Stable, Nightly | Stable, Release candidate, Nightly, Edge |
 | Edge as the launch default where the Mac is family-qualified (#176) | no | yes |
 | Aurora, based on Debian testing (until its signed catalog is live) | hidden | shown |
-| macOS stub override (Installation > macOS Stub) | hidden | shown when the policy knows more than one stub for this Mac |
+| macOS stub override (Installation > macOS Stub) | hidden | shown when an override could pick more than one stub on this Mac |
 
 ## Rules
 
@@ -23,14 +23,16 @@ Developer mode shows options that regular users never need. Press **Command-D** 
 
 ## macOS stub override
 
-The default stub is the one the sealed firmware policy chooses for this Mac. Developer mode's **Installation > macOS Stub** menu lists every stub the policy knows for this Mac (`NativeStubOverride.candidates`, filled into `DeveloperMode.shared.stubOverrideCandidates` when Developer mode turns on; the menu is hidden when there are fewer than two). `DeveloperMode.shared.stubOverride` is the pick, always `nil` outside Developer mode. Picking one starts the plan again.
+The default stub is the one the sealed firmware policy chooses for this Mac. Developer mode's **Installation > macOS Stub** menu lists every stub an override may name on this Mac, listed for this board or not (`NativeStubOverride.candidates`, which uses `bypassCandidates`, filled into `DeveloperMode.shared.stubOverrideCandidates` when Developer mode turns on; the menu is hidden when there are fewer than two). `DeveloperMode.shared.stubOverride` is the pick, always `nil` outside Developer mode. Picking one starts the plan again.
 
 `--stub-version VERSION-OR-BUILD` (or `--stub-version=...`) on the command line sets the same override and works whether or not Developer mode is on. It wins over the menu. There is no environment variable.
 
+The override is a bypass of the qualified default, not a second allow-list: it may name any stub the sealed policy knows, whether or not that entry lists this board (for example `--stub-version 26B123` on an M2 MacBook Air, whose qualified default is 13.5). Only the checks that keep the Mac startable stay: the stub must be at or above the chip's and board's minimum, the Mac must meet the entry's boot firmware, macOS and Recovery minimums (otherwise it is asked to update macOS, as for the default), the restore image must carry this board's identity, and a pinned image must match its size and manifest digest. The release's `supported_fw` list does not hold an override back. When the policy doesn't list the stub for this board, the warning line says so: `macOS stub override: 27.2 (26B123) instead of the default 13.5 (22G74); this stub is not qualified for this Mac, use it at your own risk`.
+
 How it flows:
 
-1. `LiveInstallerEnvironment` resolves the request against this Mac's policy entries (`NativeStubOverride.resolve`). A build matches exactly; a version must name one entry. Anything else is refused on the plan ("This macOS stub can't be used on this Mac") with the known choices.
-2. Inspection sizes the stub it installs, and the staging estimate and plan use `NativeFirmwareSelection.choose(..., stubOverride:)`, which only considers that one entry and still applies the release's `supported_fw` and the entry's boot firmware, macOS and Recovery minimums (the same messages as the default).
+1. `LiveInstallerEnvironment` resolves the request against every policy entry this Mac's chip and board can start (`NativeStubOverride.resolve`, `bypassCandidates`), listed for this board or not. A build matches exactly. A version with several builds takes the one this board's entries list, else the last in policy order (the general image: `27.2` is 26B123). Anything else is refused on the plan ("This macOS stub can't be used on this Mac") with the known choices.
+2. Inspection sizes the stub it installs, and the staging estimate and plan use `NativeFirmwareSelection.choose(..., stubOverride:)`, which only considers that one entry, whether or not it lists this board, and still applies the chip's and board's minimum and the entry's boot firmware, macOS and Recovery minimums (the same messages as the default); the release's `supported_fw` doesn't hold it back.
 3. The handoff's `request.json` carries `stub_override` (`version`, `build`) for a fresh installation only; the helper refuses it on any other operation and every helper stage chooses with it against its own sealed policy. Pins, digests and signatures are checked as always.
 4. The plan shows one caution line and the Installer Log records it once: `macOS stub override: 26.6 (25G72) instead of the default 26.6.2 (25G83); this combination is untested`. Naming the default stub is the same as no override.
 

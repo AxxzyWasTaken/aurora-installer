@@ -303,11 +303,14 @@
 
     func runAsRoot(_ arguments: [String], label: String) throws {
       remove(label)
+      // Omit LaunchOnlyOnce: macOS 27.2 immediately unloads a LaunchOnlyOnce
+      // job when it exits, so launchctl print returns 113 before we can read
+      // its exit status. Without KeepAlive, RunAtLoad still runs it once and
+      // keeps the exited status readable until defer remove(label) unloads it.
       try submit([
         "Label": label,
         "ProgramArguments": arguments,
         "RunAtLoad": true,
-        "LaunchOnlyOnce": true,
       ])
       defer { remove(label) }
       let program = arguments.first ?? ""

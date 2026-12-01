@@ -139,10 +139,7 @@
     public static let authorizeCancel = "Cancel"
     public static let authorizeRetryAction = "Authorize"
     public static let authorizeRejected =
-      "The user name or password is incorrect."
-    /// Shown on the sheet when authorizing will install the helper.
-    public static let authorizeBackgroundItemNotice =
-      "macOS may say \(windowTitle) added a background item. That is the helper that changes the disk. It removes itself when the installation or Erase finishes. Its recovery records stay."
+      "The user name or password was incorrect."
     public static let authorizeHelperCancelled =
       "The installation service wasn’t set up. The disk wasn’t changed. Try again and approve the macOS password prompt."
     public static let authorizeHelperSwitchedOff =

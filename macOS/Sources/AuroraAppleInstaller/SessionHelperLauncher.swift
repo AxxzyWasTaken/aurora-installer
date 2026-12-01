@@ -148,6 +148,7 @@
         }
       }
       try launchd.runAsRoot(["/bin/cp", "-X", staged.path, stagedInstalled], label: setup)
+      try launchd.runAsRoot(["/bin/chmod", "0755", stagedInstalled], label: setup)
       try verifyInstalledCopy(stagedInstalled, requirement: helperRequirement, owner: owner)
       guard let embedded = try readEmbeddedJob(stagedInstalled) else {
         throw SessionHelperLaunchError.noJob
@@ -286,7 +287,7 @@
       var status = stat()
       guard lstat(path, &status) == 0,
         (status.st_mode & S_IFMT) == S_IFREG, status.st_uid == owner, status.st_nlink == 1,
-        status.st_mode & 0o022 == 0, status.st_mode & S_IXUSR != 0
+        status.st_mode & 0o022 == 0, status.st_mode & S_IXUSR != 0, status.st_mode & 0o004 != 0
       else {
         throw SessionHelperLaunchError.unsafeCopy(path)
       }

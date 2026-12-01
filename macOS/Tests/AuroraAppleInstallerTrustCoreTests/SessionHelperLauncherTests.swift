@@ -209,7 +209,7 @@
       }
 
       let steps = launchd.calls.map { $0.split(separator: " ").first.map(String.init) ?? "" }
-      XCTAssertEqual(steps, ["root:/bin/cp", "root:/bin/rm"])
+      XCTAssertEqual(steps, ["root:/bin/cp", "root:/bin/chmod", "root:/bin/rm"])
       XCTAssertTrue(launchd.isLoaded("helper.label"))
       XCTAssertTrue(fileManager.fileExists(atPath: startupJob.path))
       XCTAssertTrue(fileManager.contentsEqual(atPath: previous.path, andPath: installed.path))
@@ -345,6 +345,49 @@
       XCTAssertEqual(try fileManager.contentsOfDirectory(atPath: tools.path), ["helper.label"])
       XCTAssertTrue(launchd.calls.contains("remove helper.label"))
       XCTAssertTrue(launchd.calls.contains("root:/bin/launchctl bootout system/helper.label"))
+    }
+
+    func testAnUnreadableCopyIsRejected() throws {
+      let root = try temporaryDirectory()
+      defer { try? FileManager.default.removeItem(at: root) }
+      let copy = try copyOfTrue(in: root)
+      try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: copy.path)
+      XCTAssertThrowsError(
+        try SessionHelperLauncher.verifyInstalledCopy(
+          copy.path, requirement: Self.trueRequirement, owner: geteuid())
+      ) { error in
+        guard case .unsafeCopy? = error as? SessionHelperLaunchError else {
+          return XCTFail("expected unsafeCopy, got \(error)")
+        }
+      }
+    }
+
+    func testReplacementMakesPrivateBundledHelperWorldReadable() throws {
+      let fileManager = FileManager.default
+      let root = try temporaryDirectory()
+      defer { try? fileManager.removeItem(at: root) }
+      let bundled = try copyOfTrue(in: root, named: "bundled")
+      try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bundled.path)
+      let tools = root.appendingPathComponent("PrivilegedHelperTools", isDirectory: true)
+      let installed = tools.appendingPathComponent("helper.label").path
+      let launchd = FakeLaunchd()
+      let jobData = try embeddedJob()
+
+      try SessionHelperLauncher.replace(
+        label: "helper.label", bundledHelper: bundled,
+        helperRequirement: Self.trueRequirement, launchd: launchd,
+        installed: installed,
+        persistentJob: root.appendingPathComponent("absent.plist").path, owner: geteuid(),
+        readEmbeddedJob: { _ in jobData })
+
+      var status = stat()
+      XCTAssertEqual(lstat(installed, &status), 0)
+      XCTAssertEqual(status.st_mode & 0o777, 0o755)
+      let chmodIndex = launchd.calls.firstIndex { $0.hasPrefix("root:/bin/chmod 0755 ") }
+      let submitIndex = launchd.calls.firstIndex(of: "submit helper.label")
+      XCTAssertNotNil(chmodIndex)
+      XCTAssertNotNil(submitIndex)
+      XCTAssertLessThan(chmodIndex ?? .max, submitIndex ?? .min)
     }
 
     // MARK: Fixtures

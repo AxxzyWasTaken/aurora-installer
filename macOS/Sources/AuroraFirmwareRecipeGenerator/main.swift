@@ -54,7 +54,8 @@ do {
       guard pinned.removeValue(forKey: name) == sha256(bytes) else {
         throw CocoaError(.fileReadCorruptFile)
       }
-      entries.append("    \"\(name)\": Data(base64Encoded: \"\(bytes.base64EncodedString())\")!,")
+      let compressed = try (bytes as NSData).compressed(using: .zlib) as Data
+      entries.append("    \"\(name)\": \"\(compressed.base64EncodedString())\",")
     }
     // Every recipe the index names, and nothing else.
     guard pinned.isEmpty else { throw CocoaError(.fileNoSuchFile) }
@@ -63,9 +64,12 @@ do {
       enum \(kind.type) {
         static let indexSHA256 = "\(kind.digest)"
         static let index = Data(base64Encoded: "\(index.base64EncodedString())")!
-        static let recipes: [String: Data] = [
+        private static let compressedRecipes: [String: String] = [
       \(entries.isEmpty ? ":" : entries.sorted().joined(separator: "\n"))
         ]
+        static let recipes: [String: Data] = compressedRecipes.mapValues {
+          (try! (Data(base64Encoded: $0)! as NSData).decompressed(using: .zlib)) as Data
+        }
       }
 
       """

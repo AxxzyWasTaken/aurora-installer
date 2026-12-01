@@ -75,6 +75,9 @@ struct RadioFirmwareRestoreImagesTests {
     for failure in failures {
       #expect(throws: (any Error).self) { try failure() }
     }
+    #expect(try RadioFirmwareRestoreImages.covers(stubSource: url, machine: "j999", index: pin))
+    #expect(try !RadioFirmwareRestoreImages.covers(stubSource: url, machine: "j998", index: pin))
+    #expect(try !RadioFirmwareRestoreImages.covers(stubSource: other, machine: "j999", index: pin))
     // A recipe of other files.
     let foreign = try recipe(board: "zzboard", rename: false)
     let (foreignPin, _) = try index(
@@ -95,11 +98,19 @@ struct RadioFirmwareRestoreImagesTests {
       let url = try #require(URL(string: image.url))
       #expect(try RadioFirmwareRestoreImages.covers(stubSource: url))
       for (device, board) in image.boards {
+        let machine = String(device.dropLast(2))
+        #expect(try RadioFirmwareRestoreImages.covers(stubSource: url, machine: machine))
         let source = try RadioFirmwareRestoreImages.source(
-          stubSource: url, machine: String(device.dropLast(2)), board: board)
+          stubSource: url, machine: machine, board: board)
         #expect(source.build == image.build && !source.plan.outputs.isEmpty)
         count += 1
       }
+    }
+    if let image26B123 = pin.images.first(where: { $0.build == "26B123" }) {
+      let url26B123 = try #require(URL(string: image26B123.url))
+      // J413 is not listed on 26B123 in the policy, so a 27.2 stub override
+      // falls back to 26B123's Recovery image (which carries its Wi-Fi set).
+      #expect(try !RadioFirmwareRestoreImages.covers(stubSource: url26B123, machine: "j413"))
     }
     print("radio firmware list: \(pin.images.count) images, \(count) models")
   }

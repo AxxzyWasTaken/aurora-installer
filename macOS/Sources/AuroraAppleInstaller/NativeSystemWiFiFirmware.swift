@@ -14,13 +14,17 @@
 
     /// This board's Wi-Fi files from the stub restore image's System volume,
     /// extracted by its sealed range recipe under `workingDirectory`. Nil
-    /// when the stub comes from an image the recipes do not cover (older
-    /// plain disk images, update archives): their own Recovery image is then
-    /// the source. A covered image without this board is an error.
+    /// when the stub comes from an image or model the recipes do not cover
+    /// (older plain disk images, update archives, or a bypassed stub image
+    /// whose recipe list does not name this model): the stub's own Recovery
+    /// image is then the source. A covered model whose board mismatches or
+    /// lacks a recipe is an error.
     static func stub(
       source: URL, machine: String, board: String, owner: uid_t, workingDirectory: URL
     ) async throws -> NativeFirmwareInputFiles.Snapshot? {
-      guard try RadioFirmwareRestoreImages.covers(stubSource: source) else { return nil }
+      guard try RadioFirmwareRestoreImages.covers(stubSource: source, machine: machine) else {
+        return nil
+      }
       let radio = try RadioFirmwareRestoreImages.source(
         stubSource: source, machine: machine, board: board)
       let root = try await NativeFirmwarePreparer(expectedOwnerID: owner).extract(

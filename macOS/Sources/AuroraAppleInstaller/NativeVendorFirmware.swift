@@ -251,6 +251,9 @@
             {
               let systemSet = try BroadcomFirmware.wifi(system.files, links: system.links)
               guard BroadcomFirmware.carriesWiFi(systemSet, board: board) else {
+                InstallerLog.record(
+                  .error,
+                  "Stub System volume Wi-Fi extraction carried no firmware for board \(board).")
                 throw NativeFirmwareInputFailure.invalidSource
               }
               wifi = try BroadcomFirmware.replacingWiFi(wifi, board: board, with: systemSet)
@@ -274,15 +277,32 @@
             }
             // An M4 Pro or M4 Max package must bring up its own board's radios.
             if let required = BroadcomFirmware.m4ProMaxWiFi[source.machine] {
-              guard let board,
-                BroadcomFirmware.missingWiFi(wifi, chip: required.chip, board: board).isEmpty,
-                BroadcomFirmware.missingBluetooth(bluetooth, chip: required.chip, board: board)
-                  .isEmpty
-              else { throw NativeFirmwareInputFailure.invalidSource }
+              guard let board else {
+                InstallerLog.record(
+                  .error,
+                  "No Wi-Fi board identified for \(source.machine) (\(required.chip)).")
+                throw NativeFirmwareInputFailure.invalidSource
+              }
+              let missingWiFi = BroadcomFirmware.missingWiFi(
+                wifi, chip: required.chip, board: board)
+              let missingBT = BroadcomFirmware.missingBluetooth(
+                bluetooth, chip: required.chip, board: board)
+              guard missingWiFi.isEmpty && missingBT.isEmpty else {
+                InstallerLog.record(
+                  .error,
+                  "Stub radio firmware for \(source.machine) (\(board)) is incomplete: "
+                    + "missing Wi-Fi \(missingWiFi.count), Bluetooth \(missingBT.count).")
+                throw NativeFirmwareInputFailure.invalidSource
+              }
             }
           }
-          guard usesPreparedPeripherals || (!wifi.isEmpty && !bluetooth.isEmpty)
-          else { throw NativeFirmwareInputFailure.invalidSource }
+          guard usesPreparedPeripherals || (!wifi.isEmpty && !bluetooth.isEmpty) else {
+            InstallerLog.record(
+              .error,
+              "Stub radio firmware set is empty (wifi=\(wifi.count), bluetooth=\(bluetooth.count))."
+            )
+            throw NativeFirmwareInputFailure.invalidSource
+          }
           try merge(wifi, into: &outputs)
           try merge(bluetooth, into: &outputs)
           try InstallerPerformance.measure("vendor_cameras") {

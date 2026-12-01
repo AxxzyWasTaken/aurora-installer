@@ -18,6 +18,16 @@
           },
           "qualification": "not_hardware_qualified"
         },
+        "j616c": {
+          "device_tree": "arch/arm64/boot/dts/apple/t6041-j616c.dts",
+          "evidence": "https://github.com/aurora-silicon/linux/blob/429e7e15f122a739dac7f4420baf3ce74f0d0cca/arch/arm64/boot/dts/apple/t6041-j616c.dts",
+          "manifest_identity": {
+            "device_class": "j616cap",
+            "chip_id": "0x6041",
+            "board_id": "0x06"
+          },
+          "qualification": "not_hardware_qualified"
+        },
         "j704": {
           "device_tree": "arch/arm64/boot/dts/apple/t8142-j704.dts",
           "evidence": "https://github.com/aurora-silicon/linux/blob/b241e354955f2caf95f57c0045f98e0613899d2d/arch/arm64/boot/dts/apple/t8142-j704.dts",

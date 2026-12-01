@@ -46,10 +46,6 @@
      "chip_id": "0x8122",
      "n1_images": 0
     },
-    "j616c": {
-     "chip_id": "0x6041",
-     "n1_images": 0
-    },
     "j616s": {
      "chip_id": "0x6040",
      "n1_images": 0
@@ -395,6 +391,10 @@
    "identities": {
     "j516s": {
      "chip_id": "0x6030",
+     "n1_images": 0
+    },
+    "j616c": {
+     "chip_id": "0x6041",
      "n1_images": 0
     },
     "j704": {

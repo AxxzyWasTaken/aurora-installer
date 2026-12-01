@@ -390,9 +390,10 @@ class DistributionPayloadTests(unittest.TestCase):
         # The M6 MacBook Pro and iMac shipped with macOS 27.2 (26B7124), their only firmware.
         self.assertIn('27.2', qualified['j804ap'])
         self.assertIn('27.2', qualified['j833ctap'])
-        # The 16-inch M3 Pro and 14-inch M5 MacBook Pros' and the M5 MacBook Airs' stub
-        # is the pinned macOS 27.2 (26B123), their device minimum.
+        # The 16-inch M3 Pro, 16-inch M4 Max and 14-inch M5 MacBook Pros' and the M5
+        # MacBook Airs' stub is the pinned macOS 27.2 (26B123), their device minimum.
         self.assertIn('27.2', qualified['j516sap'])
+        self.assertIn('27.2', qualified['j616cap'])
         self.assertIn('27.2', qualified['j704ap'])
         self.assertIn('27.2', qualified['j813ap'])
         self.assertIn('27.2', qualified['j815ap'])

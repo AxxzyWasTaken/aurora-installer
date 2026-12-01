@@ -160,9 +160,18 @@
       let hadPersistentJob = fileManager.fileExists(atPath: persistentJob)
       let previousSessionJob: [String: Any]?
       if hadPreviousLoaded && hadPreviousInstalled {
-        previousSessionJob = validatedJobIfPresent(
-          at: installed, label: label, requirement: helperRequirement, owner: owner,
-          readEmbeddedJob: readEmbeddedJob)
+        if let direct = validatedJobIfPresent(
+          at: installed, label: label, program: installed, requirement: helperRequirement,
+          owner: owner, readEmbeddedJob: readEmbeddedJob)
+        {
+          previousSessionJob = direct
+        } else if !hadPersistentJob && isPrivateInstalledCopy(installed, owner: owner) {
+          previousSessionJob = validatedPrivateJob(
+            at: installed, label: label, requirement: helperRequirement, owner: owner,
+            launchd: launchd, setupLabel: setup, readEmbeddedJob: readEmbeddedJob)
+        } else {
+          previousSessionJob = nil
+        }
       } else {
         previousSessionJob = nil
       }
@@ -239,7 +248,7 @@
     }
 
     private static func validatedJobIfPresent(
-      at path: String, label: String, requirement: String, owner: uid_t,
+      at path: String, label: String, program: String, requirement: String, owner: uid_t,
       readEmbeddedJob: (String) throws -> Data?
     ) -> [String: Any]? {
       do {
@@ -247,7 +256,44 @@
         guard let embedded = try readEmbeddedJob(path) else {
           return nil
         }
-        return try job(embedded: embedded, label: label, program: path)
+        return try job(embedded: embedded, label: label, program: program)
+      } catch {
+        return nil
+      }
+    }
+
+    private static func isPrivateInstalledCopy(_ path: String, owner: uid_t) -> Bool {
+      var status = stat()
+      guard lstat(path, &status) == 0,
+        (status.st_mode & S_IFMT) == S_IFREG, status.st_uid == owner, status.st_nlink == 1,
+        status.st_mode & 0o022 == 0, status.st_mode & S_IXUSR != 0, status.st_mode & 0o004 == 0
+      else {
+        return false
+      }
+      return true
+    }
+
+    /// Reads and validates an already-loaded root-owned `0700` session helper
+    /// via a temporary readable sibling copy before unloading it, so rollback
+    /// can restore both its binary and its launchd job if activation fails.
+    private static func validatedPrivateJob(
+      at installed: String, label: String, requirement: String, owner: uid_t,
+      launchd: any SessionLaunchd, setupLabel: String,
+      readEmbeddedJob: (String) throws -> Data?
+    ) -> [String: Any]? {
+      let probeCopy = "\(installed).rollback-\(UUID().uuidString)"
+      let fileManager = FileManager.default
+      defer {
+        if fileManager.fileExists(atPath: probeCopy) {
+          try? launchd.runAsRoot(["/bin/rm", "-f", probeCopy], label: setupLabel)
+        }
+      }
+      do {
+        try launchd.runAsRoot(["/bin/cp", "-X", installed, probeCopy], label: setupLabel)
+        try launchd.runAsRoot(["/bin/chmod", "0755", probeCopy], label: setupLabel)
+        return validatedJobIfPresent(
+          at: probeCopy, label: label, program: installed, requirement: requirement, owner: owner,
+          readEmbeddedJob: readEmbeddedJob)
       } catch {
         return nil
       }

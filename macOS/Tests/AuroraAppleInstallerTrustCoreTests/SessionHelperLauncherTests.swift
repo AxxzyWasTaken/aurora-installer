@@ -284,6 +284,45 @@
       XCTAssertEqual(try fileManager.contentsOfDirectory(atPath: tools.path), ["helper.label"])
     }
 
+    func testSubmitFailureRestoresPreviousPrivateSessionHelperBinaryAndJob() throws {
+      let fileManager = FileManager.default
+      let root = try temporaryDirectory()
+      defer { try? fileManager.removeItem(at: root) }
+      let bundled = try copyOfTrue(in: root, named: "bundled")
+      let tools = root.appendingPathComponent("PrivilegedHelperTools", isDirectory: true)
+      try fileManager.createDirectory(
+        at: tools, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+      let installed = try copyOfFalse(in: tools, named: "helper.label")
+      try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: installed.path)
+      let previous = try copyOfFalse(in: root, named: "previous-reference")
+      let launchd = FakeLaunchd(loaded: ["helper.label"], failFirstSubmit: true)
+      let jobData = try embeddedJob()
+
+      XCTAssertThrowsError(
+        try SessionHelperLauncher.replace(
+          label: "helper.label", bundledHelper: bundled,
+          helperRequirement: Self.trueOrFalseRequirement, launchd: launchd,
+          installed: installed.path,
+          persistentJob: root.appendingPathComponent("absent.plist").path, owner: geteuid(),
+          readEmbeddedJob: { _ in jobData })
+      ) { error in
+        XCTAssertEqual(error as? SessionHelperLaunchError, .submitFailed("simulated"))
+      }
+
+      XCTAssertTrue(fileManager.contentsEqual(atPath: previous.path, andPath: installed.path))
+      XCTAssertTrue(launchd.isLoaded("helper.label"))
+      XCTAssertEqual(launchd.submitted, ["helper.label"])
+      XCTAssertEqual(launchd.submittedPrograms, [installed.path])
+      XCTAssertEqual(try fileManager.contentsOfDirectory(atPath: tools.path), ["helper.label"])
+      let probeCopyIndex = launchd.calls.firstIndex {
+        $0.hasPrefix("root:/bin/cp -X \(installed.path) ") && $0.contains(".rollback-")
+      }
+      let removeIndex = launchd.calls.firstIndex(of: "remove helper.label")
+      XCTAssertNotNil(probeCopyIndex)
+      XCTAssertNotNil(removeIndex)
+      XCTAssertLessThan(probeCopyIndex ?? .max, removeIndex ?? .min)
+    }
+
     func testSubmitFailureRestoresPreviousPersistentHelperAndStartupJob() throws {
       let fileManager = FileManager.default
       let root = try temporaryDirectory()
@@ -443,6 +482,7 @@
     private var failNextSubmit: Bool
     private var recorded: [String] = []
     private var jobs: [String] = []
+    private var programs: [String] = []
 
     init(loaded: Set<String> = [], unloads: Bool = true, failFirstSubmit: Bool = false) {
       self.loaded = loaded
@@ -452,6 +492,7 @@
 
     var calls: [String] { lock.withLock { recorded } }
     var submitted: [String] { lock.withLock { jobs } }
+    var submittedPrograms: [String] { lock.withLock { programs } }
 
     func remove(_ label: String) {
       lock.withLock {
@@ -474,6 +515,7 @@
         }
         loaded.insert(label)
         jobs.append(label)
+        programs.append(job["Program"] as? String ?? "")
       }
     }
 

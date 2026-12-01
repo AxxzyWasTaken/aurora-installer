@@ -200,7 +200,8 @@
         _ = try? InstallerPerformance.measure("vendor_stub_wifi") { () throws -> Void in
           throw RestoreFailure("no Wi-Fi recipe for j413")
         }
-        _ = try? await InstallerPerformance.measuring("vendor_firmware") { () async throws -> Void in
+        _ = try? await InstallerPerformance.measuring("vendor_firmware") {
+          () async throws -> Void in
           throw CancellationError()
         }
       }

@@ -170,7 +170,7 @@
         try NativeFirmwareSelection.Facts.live()
       },
       admitRestore: @escaping @Sendable (URL) async throws -> Void = { url in
-        _ = try await IPSWArchive.open(IPSWHTTPRangeReader.discover(url: url))
+        _ = try await IPSWArchive.open(FullInstallerArchive.stubSource(url))
       }
     ) {
       self.owner = owner

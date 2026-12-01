@@ -37,3 +37,11 @@ How it flows:
 4. The plan shows one caution line and the Installer Log records it once: `macOS stub override: 26.6 (25G72) instead of the default 26.6.2 (25G83); this combination is untested`. Naming the default stub is the same as no override.
 
 Reset and Update Boot Loader never use an override.
+
+### Custom stub (any build Apple serves)
+
+When the policy doesn't know the requested version or build at all, `--stub-version` (and the Custom pick) asks Apple's Software Update catalog instead (`AppleFullInstallerCatalog`): the newest full macOS installer (`InstallAssistant.pkg`) for that version or build whose own `supportedDeviceIDs` lists this board. The catalog (swscan.apple.com) and distribution files (swdist.apple.com) are read whole, size-capped and without redirects; the package (swcdn.apple.com, `/content/downloads/.../InstallAssistant.pkg` only) is read in ranges through xar, UDIF, GPT and HFS+ to its one MobileAsset update archive, which the stub planner reads as an update archive (`FullInstallerArchive`). Nothing is downloaded whole.
+
+A Custom stub is unpinned, like the policy's 12.3 and 13.5 entries: its BuildManifest must carry this board's identity and name the requested build, and its manifest digest is logged. The request reaches the helper as `stub_override.source_url`; the helper accepts only an Apple installer package URL and chooses with it against its own policy.
+
+Warn before block: only a stub older than this Mac's chip and board minimum is refused (it provably can't start the Mac), with the minimum named. A pick that misses an entry's boot firmware, macOS or Recovery floor, and every Custom stub (whose floors aren't known before its manifest is read), is installed after the plan's amber warning line names why it may not start.

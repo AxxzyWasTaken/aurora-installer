@@ -1,4 +1,5 @@
 #if os(macOS)
+  import AuroraFirmware
   import Foundation
 
   /// A macOS stub picked instead of the default the policy chooses for this
@@ -15,11 +16,25 @@
     /// The macOS build, for example "25G83". Empty only for an entry whose
     /// source names no build (an update archive).
     public let build: String
+    /// Set only for a Custom stub the policy doesn't list: the full macOS
+    /// installer Apple's Software Update catalog serves for this Mac
+    /// (`https://swcdn.apple.com/.../InstallAssistant.pkg`). The engine
+    /// still requires its BuildManifest to carry this board and this build.
+    public let sourceURL: String?
 
-    public init(version: String, build: String) {
+    public init(version: String, build: String, sourceURL: String? = nil) {
       self.version = version
       self.build = build
+      self.sourceURL = sourceURL
     }
+
+    enum CodingKeys: String, CodingKey {
+      case version, build
+      case sourceURL = "source_url"
+    }
+
+    /// A Custom stub resolved from Apple's catalog rather than the policy.
+    public var isCustom: Bool { sourceURL != nil }
 
     public var id: String { version + " " + build }
     public var title: String { build.isEmpty ? "macOS \(version)" : "macOS \(version) (\(build))" }
@@ -32,7 +47,9 @@
     }
 
     var isWellFormed: Bool {
-      Self.isWellFormed(version, allowsEmpty: false) && Self.isWellFormed(build, allowsEmpty: true)
+      Self.isWellFormed(version, allowsEmpty: false)
+        && Self.isWellFormed(build, allowsEmpty: sourceURL == nil)
+        && (sourceURL.map { AppleFullInstallerCatalog.packageURL($0) != nil } ?? true)
     }
   }
 
@@ -46,6 +63,8 @@
     /// The entry is known for this Mac, but the signed release doesn't list
     /// its version as firmware for its images.
     case notInRelease(String)
+    /// Older than this Mac's chip and board can start at all.
+    case belowMinimum(requested: String, minimum: String)
 
     public var message: String {
       switch self {
@@ -59,6 +78,8 @@
           + "Name the build instead: \(builds.joined(separator: ", "))."
       case .notInRelease(let title):
         return "This release doesn’t list \(title) as firmware for this Mac."
+      case .belowMinimum(let requested, let minimum):
+        return "\(requested) can’t start this Mac: it needs macOS \(minimum) or later."
       }
     }
   }
@@ -77,6 +98,37 @@
       StubOverrideChoice(
         version: version,
         build: pin?.build ?? NativeStubOverride.build(inSourceURL: sourceURL.absoluteString))
+    }
+  }
+
+  /// One Custom stub lookup per session: every caller that asks while it
+  /// runs, or after, gets the same result, so overlapping inspection and
+  /// planning never publish different stubs.
+  public final class CustomStubResolution: @unchecked Sendable {
+    public let request: String
+    private let resolve: @Sendable (String) async throws -> StubOverrideChoice
+    private let lock = NSLock()
+    private var task: Task<Result<StubOverrideChoice, any Error>, Never>?
+
+    public init(
+      request: String, resolve: @escaping @Sendable (String) async throws -> StubOverrideChoice
+    ) {
+      self.request = request
+      self.resolve = resolve
+    }
+
+    public func value() async -> Result<StubOverrideChoice, any Error> {
+      let running = lock.withLock { () -> Task<Result<StubOverrideChoice, any Error>, Never> in
+        if let task { return task }
+        let request = self.request
+        let resolve = self.resolve
+        let started = Task { () -> Result<StubOverrideChoice, any Error> in
+          do { return .success(try await resolve(request)) } catch { return .failure(error) }
+        }
+        task = started
+        return started
+      }
+      return await running.value
     }
   }
 
@@ -153,6 +205,19 @@
       return own.first ?? byVersion[byVersion.count - 1]
     }
 
+    /// A Custom stub: the full macOS installer Apple's Software Update
+    /// catalog serves for this board under that version or build. Only for a
+    /// request the policy doesn't know; the chip and board minimum is checked
+    /// when the stub is chosen.
+    public static func customChoice(_ requested: String, deviceIdentifier: String) async throws
+      -> StubOverrideChoice
+    {
+      let found = try await AppleFullInstallerCatalog.resolve(
+        requested, deviceClass: String(deviceIdentifier.dropFirst(6)) + "ap")
+      return StubOverrideChoice(
+        version: found.version, build: found.build, sourceURL: found.packageURL.absoluteString)
+    }
+
     /// The stub this Mac gets with no override, for the release's signed
     /// metadata; `nil` when none fits this Mac.
     public static func defaultChoice(
@@ -165,6 +230,90 @@
           deviceIdentifier: deviceIdentifier, facts: facts, metadata: installation, policy: policy)
       else { return nil }
       return selection.stubChoice
+    }
+
+    /// What the Developer setup screen shows for a typed stub before the
+    /// owner continues: the stub it resolves to, a refusal (only for a stub
+    /// that provably can't start this Mac, or one nobody serves), or an
+    /// amber caution that needs an explicit confirm.
+    public struct StubCheck: Equatable, Sendable {
+      public let choice: StubOverrideChoice?
+      public let refusal: String?
+      public let caution: String?
+      /// True when the pick isn't the qualified default: the owner confirms.
+      public let needsConfirm: Bool
+    }
+
+    /// Resolves `requested` as `--stub-version` would (policy first, then
+    /// Apple's catalog) and checks it against this Mac's chip and board
+    /// minimum and floors.
+    public static func check(
+      _ requested: String, deviceIdentifier: String, metadata: StagedInstallerArtifact
+    ) async -> StubCheck {
+      let choice: StubOverrideChoice
+      do {
+        choice = try resolve(requested, deviceIdentifier: deviceIdentifier)
+      } catch NativeStubOverrideError.unknown {
+        do {
+          choice = try await customChoice(requested, deviceIdentifier: deviceIdentifier)
+        } catch {
+          return StubCheck(
+            choice: nil, refusal: (error as? LocalizedError)?.errorDescription ?? "\(error)",
+            caution: nil, needsConfirm: false)
+        }
+      } catch {
+        return StubCheck(
+          choice: nil,
+          refusal: (error as? NativeStubOverrideError)?.message ?? "\(error)",
+          caution: nil, needsConfirm: false)
+      }
+      let standard = defaultChoice(deviceIdentifier: deviceIdentifier, metadata: metadata)
+      if let standard, standard == choice {
+        return StubCheck(choice: choice, refusal: nil, caution: nil, needsConfirm: false)
+      }
+      guard let facts = try? NativeFirmwareSelection.Facts.live(),
+        let installation = try? NativeInstallationMetadata.authenticated(metadata),
+        let policy = try? NativeInspectionPolicy.sealed()
+      else {
+        return StubCheck(
+          choice: choice, refusal: "This Mac’s firmware versions can’t be read.", caution: nil,
+          needsConfirm: false)
+      }
+      do {
+        let selection = try NativeFirmwareSelection.choose(
+          deviceIdentifier: deviceIdentifier, facts: facts, metadata: installation,
+          policy: policy, stubOverride: choice)
+        let qualified = isListedForThisBoard(choice, deviceIdentifier: deviceIdentifier)
+        let lines =
+          (qualified ? [] : ["\(choice.title) is not qualified for this Mac"])
+          + selection.cautions
+        return StubCheck(
+          choice: choice, refusal: nil,
+          caution: lines.isEmpty ? nil : lines.joined(separator: "; "), needsConfirm: true)
+      } catch let error as NativeFirmwareSelectionError {
+        if case .stubOverride(let refusal) = error {
+          return StubCheck(
+            choice: choice, refusal: refusal.message, caution: nil, needsConfirm: false)
+        }
+        return StubCheck(choice: choice, refusal: "\(error)", caution: nil, needsConfirm: false)
+      } catch {
+        return StubCheck(choice: choice, refusal: "\(error)", caution: nil, needsConfirm: false)
+      }
+    }
+
+    /// Why an override may not start this Mac (its missed floors, or that a
+    /// Custom stub's floors aren't checked), for the amber warning.
+    public static func cautions(
+      for choice: StubOverrideChoice, deviceIdentifier: String, metadata: StagedInstallerArtifact
+    ) -> [String] {
+      guard let facts = try? NativeFirmwareSelection.Facts.live(),
+        let installation = try? NativeInstallationMetadata.authenticated(metadata),
+        let policy = try? NativeInspectionPolicy.sealed(),
+        let selection = try? NativeFirmwareSelection.choose(
+          deviceIdentifier: deviceIdentifier, facts: facts, metadata: installation,
+          policy: policy, stubOverride: choice)
+      else { return [] }
+      return selection.cautions
     }
 
     /// The one line the install log and the plan show while an override is

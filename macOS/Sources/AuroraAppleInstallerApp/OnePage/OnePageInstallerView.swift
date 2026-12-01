@@ -146,11 +146,8 @@ struct OnePageInstallerView: View {
       }
     }
     .sheet(isPresented: $showsShutdownConfirmation) {
-      ConfirmationSheet(
-        title: PlainLanguage.shutdownConfirmationTitle,
-        message: session.updatingBootLoader
-          ? PlainLanguage.bootLoaderShutdownBody : PlainLanguage.shutdownConfirmationBody,
-        action: PlainLanguage.shutdownConfirmationAction,
+      ConfirmationSheet.shutDown(
+        updatingBootLoader: session.updatingBootLoader,
         onConfirm: {
           showsShutdownConfirmation = false
           session.shutDown()
@@ -197,10 +194,7 @@ struct OnePageInstallerView: View {
       }
     }
     .sheet(isPresented: $showsStartOverConfirmation) {
-      ConfirmationSheet(
-        title: PlainLanguage.startOverConfirmationTitle,
-        message: PlainLanguage.startOverConfirmationBody,
-        action: PlainLanguage.startOverConfirmationAction,
+      ConfirmationSheet.startOver(
         onConfirm: {
           showsStartOverConfirmation = false
           Task {

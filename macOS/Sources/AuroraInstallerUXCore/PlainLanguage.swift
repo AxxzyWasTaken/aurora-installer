@@ -304,17 +304,25 @@
     // MARK: Screen E — Recovery
 
     public static let recoveryHeadline = "Finish setup in Recovery"
-    public static let recoveryShutDown = "Shut down"
+    /// Opens the Shut Down confirmation, hence the ellipsis.
+    public static let recoveryShutDown = "Shut Down…"
     public static let shutdownConfirmationTitle = "Shut down now?"
-    public static let shutdownConfirmationBody =
-      "Save your work first. When the Mac is off, hold the power button until “Loading startup options” appears. Choose Aurora, then Finish Installation, and sign in with your macOS account."
-    public static let shutdownConfirmationAction = "Shut down"
+    /// One short line per step: the page is gone once the Mac is off.
+    public static func shutdownConfirmationBody(volumeName: String = "Aurora") -> String {
+      """
+      Save your work first.
+      When the Mac is off, hold the power button until “Loading startup options” appears.
+      Choose \(volumeName), then Finish Installation.
+      Sign in with your macOS account.
+      """
+    }
+    public static let shutdownConfirmationAction = "Shut Down"
     public static let mediaHeadline = "Connect the installation media"
 
     /// Numbered plain-language steps for the signed `requiredHumanSteps`
     /// tokens. Unknown tokens are surfaced rather than dropped.
     public static func recoverySteps(
-      for requiredHumanSteps: [String]
+      for requiredHumanSteps: [String], volumeName: String = "Aurora"
     ) -> [RecoveryStep] {
       var steps = [RecoveryStep]()
       var number = 1
@@ -332,7 +340,7 @@
       func authenticate() {
         append(
           "Finish installation",
-          "Choose Aurora, then Finish Installation, and sign in with your macOS account.")
+          "Choose \(volumeName), then Finish Installation, and sign in with your macOS account.")
       }
       for token in requiredHumanSteps {
         switch token {

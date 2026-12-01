@@ -18,6 +18,8 @@
       "Aurora installs next to macOS. To switch between them, hold the power button when your Mac starts."
     public static let checkContinue = "Continue"
     public static let checkAgain = "Check again"
+    /// Back to the distribution and desktop chooser.
+    public static let chooseSystem = "Choose a system"
     public static let inspectingHeadline = "Checking this Mac…"
     public static let inspectingSubheadline =
       "Checking the Mac model, macOS version, power, FileVault, and free disk space."
@@ -433,6 +435,14 @@
     public static let stubOverrideRefusedRemedy =
       "Choose Qualified Default in Installation → macOS Stub, or start the installer without --stub-version."
 
+    /// Whether checking this Mac again can end differently. A Mac model the
+    /// release doesn't support, or a macOS stub the policy doesn't know, gives
+    /// the same answer until the person changes something elsewhere, so the
+    /// page offers no Check again for them.
+    public static func checkAgainCanHelp(_ failure: FailureDisplay) -> Bool {
+      !failure.isBlockedModel && failure.headline != stubOverrideRefusedHeadline
+    }
+
     public static func badge(for channel: ReleaseChannel) -> String {
       switch channel {
       case .stable: channelStable
@@ -442,17 +452,18 @@
       }
     }
 
-    /// The masthead's channel label. A new installation is labelled only when
-    /// it reads Nightly. A Reset or boot loader update of an existing
-    /// installation always names its channel, Edge included: it reads the
-    /// channel recorded for that installation, or Nightly when none was, which
-    /// may differ from the channel the installed system follows.
+    /// The masthead's channel label. A new installation is labelled whenever
+    /// it reads a channel other than Stable, so Nightly, a release candidate
+    /// or Edge shows while it installs. A Reset or boot loader update of an
+    /// existing installation always names its channel, Stable included: it
+    /// reads the channel recorded for that installation, or Nightly when none
+    /// was, which may differ from the channel the installed system follows.
     public static func mastheadChannelLabel(
       _ channel: ReleaseChannel?, existingInstallation: Bool
     ) -> String? {
       guard let channel else { return nil }
       if existingInstallation { return badge(for: channel) }
-      return channel == .testing ? channelNightly : nil
+      return channel == .stable ? nil : badge(for: channel)
     }
 
     /// A channel menu item: the channel's name, then what its verified
@@ -1342,6 +1353,35 @@
     }
 
     // MARK: Formatting
+
+    /// A message as one line per sentence, so a short page shows one idea per
+    /// line instead of a paragraph. A line ends only where a sentence does and
+    /// the next starts with a capital letter or a digit; every word is kept.
+    public static func messageLines(_ text: String) -> [String] {
+      let characters = Array(text)
+      var lines: [String] = []
+      var line = ""
+      var index = 0
+      while index < characters.count {
+        let character = characters[index]
+        line.append(character)
+        index += 1
+        guard ".?!".contains(character) else { continue }
+        // A closing bracket or quote stays with its sentence.
+        while index < characters.count, ")”’\"".contains(characters[index]) {
+          line.append(characters[index])
+          index += 1
+        }
+        guard index + 1 < characters.count, characters[index] == " ",
+          characters[index + 1].isUppercase || characters[index + 1].isNumber
+        else { continue }
+        lines.append(line)
+        line = ""
+        index += 1
+      }
+      lines.append(line)
+      return lines.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
 
     /// Whole-number sizes: "137 GB", "18 MB". Decimal places only add noise
     /// at the scale people choose disk space in.

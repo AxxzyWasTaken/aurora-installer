@@ -1,17 +1,30 @@
 import SwiftUI
 
-/// The installer window's content with the Developer mode badge over its top
-/// edge. The app's window and the screenshot tests compose it the same way.
+/// The installer window's content with Developer mode's badge. The app's
+/// window and the screenshot tests compose it the same way.
+///
+/// Every `InstallerMasthead` draws the badge as a row under its title, from
+/// the `developerModeTurnOff` environment value set here, so it never covers
+/// the title. A screen without a masthead keeps the badge in a band at the
+/// top, which moves its content down instead of covering it.
 struct InstallerWindowChrome<Content: View>: View {
   let developerMode: Bool
   let onTurnOffDeveloperMode: () -> Void
+  /// Whether the screen draws an `InstallerMasthead`, which then shows the badge.
+  var showsMasthead = true
   @ViewBuilder let content: Content
+
+  private var turnOff: (() -> Void)? { developerMode ? onTurnOffDeveloperMode : nil }
 
   var body: some View {
     content
-      .overlay(alignment: .top) {
-        if developerMode {
-          DeveloperModeBadge(onTurnOff: onTurnOffDeveloperMode).padding(.top, Space.s)
+      .environment(\.developerModeTurnOff, turnOff)
+      .safeAreaInset(edge: .top, spacing: 0) {
+        if developerMode, !showsMasthead {
+          DeveloperModeBadge(onTurnOff: onTurnOffDeveloperMode)
+            .fixedSize()
+            .padding(.top, Space.s)
+            .frame(maxWidth: .infinity)
         }
       }
   }

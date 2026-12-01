@@ -278,7 +278,8 @@ struct AuroraAppleInstallerApp: App {
   var body: some Scene {
     WindowGroup(PlainLanguage.windowTitle) {
       InstallerWindowChrome(
-        developerMode: developerMode, onTurnOffDeveloperMode: { setDeveloperMode(false) }
+        developerMode: developerMode, onTurnOffDeveloperMode: { setDeveloperMode(false) },
+        showsMasthead: showsMasthead
       ) {
         Group {
           if removalNeedsReview {
@@ -509,6 +510,18 @@ struct AuroraAppleInstallerApp: App {
   private var canToggleDeveloperMode: Bool {
     !removalNeedsReview && !showsRemoval && !removalBusy
       && (choosingSystem || liveSession?.canChangeChannel == true)
+  }
+
+  /// Whether the screen on show draws an `InstallerMasthead`, and with it
+  /// the Developer mode badge.
+  private var showsMasthead: Bool {
+    if removalNeedsReview { return false }
+    #if DEBUG
+      if !simulation.heldScreen.isEmpty { return isSimulation }
+      return true
+    #else
+      return choosingSystem || !ProcessInfo.processInfo.arguments.contains("--simulate")
+    #endif
   }
 
   private var developerModeBinding: Binding<Bool> {

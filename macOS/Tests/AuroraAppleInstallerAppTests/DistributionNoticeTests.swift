@@ -69,7 +69,9 @@
       XCTAssertEqual(AuroraDistribution.arch.title, "Aurora Alarm")
       XCTAssertEqual(AuroraDistribution.nixos.title, "Aurora NixOS")
       XCTAssertEqual(AuroraDistribution.debian.title, "Aurora, based on Debian testing")
-      XCTAssertEqual(AuroraDistribution.legacyTitles, ["Fedora Aurora Remix", "Aurora ALARM"])
+      XCTAssertEqual(
+        DistributionRegistry.all.flatMap(\.legacyTitles),
+        ["Fedora Aurora Remix", "Aurora ALARM", "Omarchy"])
     }
 
     func testTilesNameTheBaseWhileTheFullNameStaysForHeadersAndVoiceOver() {

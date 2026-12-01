@@ -20,6 +20,26 @@ public enum AuroraDistribution: String, CaseIterable, Codable, Identifiable, Sen
     case .debian: "Aurora, based on Debian testing"
     }
   }
+  /// The name on the chooser's tile, which names the base distribution.
+  /// `title` stays the installation's full name: VoiceOver reads it for the
+  /// tile, and headers, logs and known-installation matching use it.
+  public var shortTitle: String {
+    switch self {
+    case .fedora: "Fedora Remix"
+    case .arch: "Arch Linux ARM"
+    case .nixos: "NixOS"
+    case .omarchy: "Omarchy"
+    case .debian: "Debian"
+    }
+  }
+  /// One short fact under the tile's name, only where the full name carries
+  /// it (Debian's branch). Nil leaves the line out.
+  public var tileSubtitle: String? {
+    switch self {
+    case .debian: "Testing"
+    case .fedora, .arch, .nixos, .omarchy: nil
+    }
+  }
   /// Names earlier installers gave these installations. Erase Linux and
   /// reinstall still recognize them.
   public static let legacyTitles = ["Fedora Aurora Remix", "Aurora ALARM"]

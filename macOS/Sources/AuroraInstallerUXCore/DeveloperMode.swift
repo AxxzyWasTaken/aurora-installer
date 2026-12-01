@@ -51,7 +51,11 @@
     /// "Aurora Developer" when a developer boot mode is active).
     public var stubName: String? {
       get { lock.withLock { on ? customStubName : nil } }
-      set { lock.withLock { customStubName = on ? DeveloperStubLayout.sanitizedStubName(newValue) : nil } }
+      set {
+        lock.withLock {
+          customStubName = on ? DeveloperStubLayout.sanitizedStubName(newValue) : nil
+        }
+      }
     }
 
     /// Effective developer boot mode: CLI flag (`--proxy`, `--chainload`,

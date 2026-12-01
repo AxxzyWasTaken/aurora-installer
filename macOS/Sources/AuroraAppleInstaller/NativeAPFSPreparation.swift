@@ -170,7 +170,7 @@
         try NativeFirmwareSelection.Facts.live()
       },
       admitRestore: @escaping @Sendable (URL) async throws -> Void = { url in
-        _ = try await IPSWArchive.open(IPSWHTTPRangeReader.discover(url: url))
+        _ = try await IPSWArchive.open(FullInstallerArchive.stubSource(url))
       }
     ) {
       self.owner = owner
@@ -195,7 +195,8 @@
       let metadata = try NativeInstallationMetadata(data: bytes)
       let selection = try NativeFirmwareSelection.choose(
         deviceIdentifier: package.deviceIdentifier,
-        facts: firmwareFacts(), metadata: metadata, policy: NativeInspectionPolicy.sealed())
+        facts: firmwareFacts(), metadata: metadata, policy: NativeInspectionPolicy.sealed(),
+        stubOverride: package.stubOverride)
       // Preserve the early archive-opening gate that preceded APFS work in the
       // backend. This is a bounded ZIP index read, never a whole restore fetch.
       try await admitRestore(selection.sourceURL)
@@ -386,7 +387,8 @@
         try NativeFirmwareSelection.choose(
           deviceIdentifier: approved.deviceIdentifier,
           facts: .init(deviceIdentifier: facts.deviceIdentifier, hardware: facts.hardware),
-          metadata: metadata, policy: NativeInspectionPolicy.sealed()) == firmware
+          metadata: metadata, policy: NativeInspectionPolicy.sealed(),
+          stubOverride: package.stubOverride) == firmware
       else { throw NativeAPFSError.changedLayout }
       let inspection = try AppleInstallerTrustCore().validateEngineTranscript(
         NativeDiskInventory.transcript(
@@ -460,8 +462,10 @@
         let container = after.containers.first(where: { $0.storeUUID == target.uuid }),
         !before.containers.contains(where: { $0.uuid == container.uuid }),
         container.volumes.filter({ $0.roles.isEmpty && $0.name == label }).count == 1,
+        // macOS 27.2 can give the new container an Update volume.
         container.volumes.allSatisfy({
-          $0.group == nil && [[], ["Preboot"], ["Recovery"], ["VM"]].contains($0.roles)
+          $0.group == nil
+            && [[], ["Preboot"], ["Recovery"], ["VM"], ["Update"]].contains($0.roles)
         })
       else { throw NativeAPFSError.changedTarget }
       var remainder = after

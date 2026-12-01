@@ -175,6 +175,9 @@
       } else {
         previousSessionJob = nil
       }
+      if hadPreviousLoaded && !hadPersistentJob && previousSessionJob == nil {
+        throw SessionHelperLaunchError.rollbackUnavailable
+      }
 
       launchd.remove(label)
       if launchd.isLoaded(label) {
@@ -379,6 +382,7 @@
     case unsafeCopy(String)
     case signatureRejected
     case noJob
+    case rollbackUnavailable
     case submitFailed(String)
     case stepFailed(String, Int32)
     case stepTimedOut(String)
@@ -393,6 +397,8 @@
         return "The helper's copy is not signed as this app's helper."
       case .noJob:
         return "The helper does not carry a launchd job for its service and this app."
+      case .rollbackUnavailable:
+        return "The running helper could not be validated for rollback."
       case .submitFailed(let message):
         return "launchd did not take the helper's job: \(message)"
       case .stepFailed(let program, let status):

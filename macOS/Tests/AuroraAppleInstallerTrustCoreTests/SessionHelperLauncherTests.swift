@@ -323,6 +323,40 @@
       XCTAssertLessThan(probeCopyIndex ?? .max, removeIndex ?? .min)
     }
 
+    func testFailedRollbackProbeForLoadedSessionHelperStopsBeforeUnload() throws {
+      let fileManager = FileManager.default
+      let root = try temporaryDirectory()
+      defer { try? fileManager.removeItem(at: root) }
+      let bundled = try copyOfTrue(in: root, named: "bundled")
+      let tools = root.appendingPathComponent("PrivilegedHelperTools", isDirectory: true)
+      try fileManager.createDirectory(
+        at: tools, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+      let installed = try copyOfFalse(in: tools, named: "helper.label")
+      try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: installed.path)
+      let previous = try copyOfFalse(in: root, named: "previous-reference")
+      let launchd = FakeLaunchd(
+        loaded: ["helper.label"], failRootCommandContaining: ".rollback-")
+      let jobData = try embeddedJob()
+
+      XCTAssertThrowsError(
+        try SessionHelperLauncher.replace(
+          label: "helper.label", bundledHelper: bundled,
+          helperRequirement: Self.trueOrFalseRequirement, launchd: launchd,
+          installed: installed.path,
+          persistentJob: root.appendingPathComponent("absent.plist").path, owner: geteuid(),
+          readEmbeddedJob: { _ in jobData })
+      ) { error in
+        XCTAssertEqual(error as? SessionHelperLaunchError, .rollbackUnavailable)
+      }
+
+      XCTAssertTrue(launchd.isLoaded("helper.label"))
+      XCTAssertFalse(launchd.calls.contains { $0.hasPrefix("remove ") })
+      XCTAssertFalse(launchd.calls.contains { $0.contains("bootout") })
+      XCTAssertEqual(launchd.submitted, [])
+      XCTAssertTrue(fileManager.contentsEqual(atPath: previous.path, andPath: installed.path))
+      XCTAssertEqual(try fileManager.contentsOfDirectory(atPath: tools.path), ["helper.label"])
+    }
+
     func testSubmitFailureRestoresPreviousPersistentHelperAndStartupJob() throws {
       let fileManager = FileManager.default
       let root = try temporaryDirectory()
@@ -480,14 +514,19 @@
     private var loaded: Set<String>
     private let unloads: Bool
     private var failNextSubmit: Bool
+    private let failRootCommandContaining: String?
     private var recorded: [String] = []
     private var jobs: [String] = []
     private var programs: [String] = []
 
-    init(loaded: Set<String> = [], unloads: Bool = true, failFirstSubmit: Bool = false) {
+    init(
+      loaded: Set<String> = [], unloads: Bool = true, failFirstSubmit: Bool = false,
+      failRootCommandContaining: String? = nil
+    ) {
       self.loaded = loaded
       self.unloads = unloads
       self.failNextSubmit = failFirstSubmit
+      self.failRootCommandContaining = failRootCommandContaining
     }
 
     var calls: [String] { lock.withLock { recorded } }
@@ -520,7 +559,11 @@
     }
 
     func runAsRoot(_ arguments: [String], label: String) throws {
-      lock.withLock { recorded.append("root:" + arguments.joined(separator: " ")) }
+      let command = arguments.joined(separator: " ")
+      lock.withLock { recorded.append("root:" + command) }
+      if let match = failRootCommandContaining, command.contains(match) {
+        throw SessionHelperLaunchError.stepFailed(arguments[0], 1)
+      }
       if arguments.first == "/bin/launchctl" {
         if arguments.dropFirst().first == "bootstrap" {
           lock.withLock { _ = loaded.insert(label.replacingOccurrences(of: ".setup", with: "")) }

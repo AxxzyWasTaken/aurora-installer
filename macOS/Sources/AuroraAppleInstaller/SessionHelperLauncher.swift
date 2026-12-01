@@ -112,29 +112,19 @@
       }.value
     }
 
-    /// Unloads whatever answers to the label (the provisioner has checked it
-    /// is idle), removes a startup job an earlier version left, puts the
-    /// checked copy in place and submits its job.
+    /// Stages and validates the bundled helper as a root-owned copy before
+    /// unloading any running helper, then activates the replacement and
+    /// restores the previous binary and job if activation fails.
     static func replace(
       label: String, bundledHelper: URL, helperRequirement: String,
       launchd: any SessionLaunchd,
       installed: String = InstallerProductIdentity.installedHelperPath,
       persistentJob: String = InstallerProductIdentity.systemLaunchDaemonPath,
-      owner: uid_t = 0
+      owner: uid_t = 0,
+      readEmbeddedJob: (String) throws -> Data? = SessionHelperLauncher.embeddedLaunchdJob(at:)
     ) throws {
       let setup = setupLabel(label)
-      launchd.remove(label)
-      if launchd.isLoaded(label) {
-        // A job loaded from a file in /Library/LaunchDaemons.
-        try launchd.runAsRoot(["/bin/launchctl", "bootout", "system/\(label)"], label: setup)
-      }
-      guard !launchd.isLoaded(label) else {
-        throw SessionHelperLaunchError.stillLoaded
-      }
       let fileManager = FileManager.default
-      if fileManager.fileExists(atPath: persistentJob) {
-        try launchd.runAsRoot(["/bin/rm", "-f", persistentJob], label: setup)
-      }
       let directory = (installed as NSString).deletingLastPathComponent
       if !fileManager.fileExists(atPath: directory) {
         try launchd.runAsRoot(["/bin/mkdir", "-p", directory], label: setup)
@@ -149,16 +139,117 @@
       defer { try? fileManager.removeItem(at: staging) }
       let staged = staging.appendingPathComponent(label, isDirectory: false)
       try fileManager.copyItem(at: bundledHelper, to: staged)
-      try launchd.runAsRoot(["/bin/cp", "-X", staged.path, installed], label: setup)
-      try verifyInstalledCopy(installed, requirement: helperRequirement, owner: owner)
-      guard
-        let embedded = MachOSection.contents(
-          segment: "__TEXT", section: "__launchd_plist",
-          of: try Data(contentsOf: URL(fileURLWithPath: installed)))
-      else {
+
+      let stagedInstalled = "\(installed).staged-\(UUID().uuidString)"
+      var stagedInTools = true
+      defer {
+        if stagedInTools && fileManager.fileExists(atPath: stagedInstalled) {
+          try? launchd.runAsRoot(["/bin/rm", "-f", stagedInstalled], label: setup)
+        }
+      }
+      try launchd.runAsRoot(["/bin/cp", "-X", staged.path, stagedInstalled], label: setup)
+      try verifyInstalledCopy(stagedInstalled, requirement: helperRequirement, owner: owner)
+      guard let embedded = try readEmbeddedJob(stagedInstalled) else {
         throw SessionHelperLaunchError.noJob
       }
-      try launchd.submit(job(embedded: embedded, label: label, program: installed))
+      let replacementJob = try job(embedded: embedded, label: label, program: installed)
+
+      let hadPreviousLoaded = launchd.isLoaded(label)
+      let hadPreviousInstalled = fileManager.fileExists(atPath: installed)
+      let hadPersistentJob = fileManager.fileExists(atPath: persistentJob)
+      let previousSessionJob: [String: Any]?
+      if hadPreviousLoaded && hadPreviousInstalled {
+        previousSessionJob = validatedJobIfPresent(
+          at: installed, label: label, requirement: helperRequirement, owner: owner,
+          readEmbeddedJob: readEmbeddedJob)
+      } else {
+        previousSessionJob = nil
+      }
+
+      launchd.remove(label)
+      if launchd.isLoaded(label) {
+        // A job loaded from a file in /Library/LaunchDaemons.
+        try launchd.runAsRoot(["/bin/launchctl", "bootout", "system/\(label)"], label: setup)
+      }
+      guard !launchd.isLoaded(label) else {
+        throw SessionHelperLaunchError.stillLoaded
+      }
+
+      let backupInstalled = "\(installed).previous-\(UUID().uuidString)"
+      let backupPersistentJob = "\(installed).plist-previous-\(UUID().uuidString)"
+      var hasBackup = false
+      var hasPersistentBackup = false
+      var installedReplaced = false
+
+      func restorePrevious() {
+        if hasBackup {
+          try? launchd.runAsRoot(["/bin/mv", "-f", backupInstalled, installed], label: setup)
+        } else if installedReplaced {
+          try? launchd.runAsRoot(["/bin/rm", "-f", installed], label: setup)
+        }
+        if hasPersistentBackup {
+          try? launchd.runAsRoot(
+            ["/bin/mv", "-f", backupPersistentJob, persistentJob], label: setup)
+        }
+        guard hadPreviousLoaded else { return }
+        if hadPersistentJob && fileManager.fileExists(atPath: persistentJob) {
+          do {
+            try launchd.runAsRoot(
+              ["/bin/launchctl", "bootstrap", "system", persistentJob], label: setup)
+            return
+          } catch {}
+        }
+        if let previousSessionJob {
+          try? launchd.submit(previousSessionJob)
+        }
+      }
+
+      do {
+        if hadPreviousInstalled {
+          try launchd.runAsRoot(["/bin/mv", "-f", installed, backupInstalled], label: setup)
+          hasBackup = true
+        }
+        if hadPersistentJob {
+          try launchd.runAsRoot(
+            ["/bin/mv", "-f", persistentJob, backupPersistentJob], label: setup)
+          hasPersistentBackup = true
+        }
+        try launchd.runAsRoot(["/bin/mv", "-f", stagedInstalled, installed], label: setup)
+        stagedInTools = false
+        installedReplaced = true
+        try launchd.submit(replacementJob)
+      } catch {
+        restorePrevious()
+        throw error
+      }
+
+      if hasBackup {
+        try? launchd.runAsRoot(["/bin/rm", "-f", backupInstalled], label: setup)
+      }
+      if hasPersistentBackup {
+        try? launchd.runAsRoot(["/bin/rm", "-f", backupPersistentJob], label: setup)
+      }
+    }
+
+    private static func embeddedLaunchdJob(at path: String) throws -> Data? {
+      MachOSection.contents(
+        segment: "__TEXT", section: "__launchd_plist",
+        of: try Data(contentsOf: URL(fileURLWithPath: path)))
+    }
+
+    private static func validatedJobIfPresent(
+      at path: String, label: String, requirement: String, owner: uid_t,
+      readEmbeddedJob: (String) throws -> Data?
+    ) -> [String: Any]? {
+      do {
+        try verifyInstalledCopy(path, requirement: requirement, owner: owner)
+        guard let embedded = try readEmbeddedJob(path) else {
+          return nil
+        }
+        return try job(embedded: embedded, label: label, program: path)
+      } catch {
+        return nil
+      }
     }
 
     /// The label of the short root jobs that prepare the helper's copy.

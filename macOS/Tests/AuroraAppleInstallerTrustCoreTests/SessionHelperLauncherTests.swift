@@ -183,61 +183,175 @@
 
     // MARK: Replacement
 
-    func testReplacementStopsTheOldJobRemovesTheStartupJobAndChecksTheCopy() throws {
+    func testInvalidReplacementLeavesWorkingHelperAndStartupJobUntouched() throws {
       let fileManager = FileManager.default
       let root = try temporaryDirectory()
       defer { try? fileManager.removeItem(at: root) }
       let bundled = try copyOfTrue(in: root, named: "bundled")
       let tools = root.appendingPathComponent("PrivilegedHelperTools", isDirectory: true)
-      let installed = tools.appendingPathComponent("helper.label").path
+      try fileManager.createDirectory(
+        at: tools, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+      let installed = try copyOfFalse(in: tools, named: "helper.label")
+      let previous = try copyOfFalse(in: root, named: "previous-reference")
       let startupJob = root.appendingPathComponent("helper.label.plist")
       try Data("<plist/>".utf8).write(to: startupJob)
       let launchd = FakeLaunchd(loaded: ["helper.label"])
 
-      // The copy is checked and then refused: /usr/bin/true carries no
-      // launchd job, so none is submitted.
+      // /usr/bin/true carries no launchd job, so validation rejects the staged
+      // copy before unloading the running helper or removing its startup plist.
       XCTAssertThrowsError(
         try SessionHelperLauncher.replace(
           label: "helper.label", bundledHelper: bundled,
-          helperRequirement: Self.trueRequirement, launchd: launchd,
-          installed: installed, persistentJob: startupJob.path, owner: geteuid())
+          helperRequirement: Self.trueOrFalseRequirement, launchd: launchd,
+          installed: installed.path, persistentJob: startupJob.path, owner: geteuid())
       ) { error in
         XCTAssertEqual(error as? SessionHelperLaunchError, .noJob)
       }
 
       let steps = launchd.calls.map { $0.split(separator: " ").first.map(String.init) ?? "" }
-      XCTAssertEqual(steps, ["remove", "root:/bin/rm", "root:/bin/mkdir", "root:/bin/cp"])
-      XCTAssertFalse(fileManager.fileExists(atPath: startupJob.path))
-      XCTAssertTrue(fileManager.contentsEqual(atPath: bundled.path, andPath: installed))
+      XCTAssertEqual(steps, ["root:/bin/cp", "root:/bin/rm"])
+      XCTAssertTrue(launchd.isLoaded("helper.label"))
+      XCTAssertTrue(fileManager.fileExists(atPath: startupJob.path))
+      XCTAssertTrue(fileManager.contentsEqual(atPath: previous.path, andPath: installed.path))
       XCTAssertEqual(launchd.submitted, [])
-      // The staged copy in the app's temporary folder is gone.
-      let staged = launchd.calls.last?.split(separator: " ").dropFirst(2).first.map(String.init)
+      XCTAssertEqual(try fileManager.contentsOfDirectory(atPath: tools.path), ["helper.label"])
+      let staged = launchd.calls.first?.split(separator: " ").dropFirst(2).first.map(String.init)
       XCTAssertNotNil(staged)
       XCTAssertFalse(fileManager.fileExists(atPath: staged ?? "/"))
     }
 
-    func testAJobThatWillNotUnloadStopsTheReplacement() throws {
+    func testReplacementSwapsValidatedCopySubmitsAndRemovesStartupJob() throws {
+      let fileManager = FileManager.default
       let root = try temporaryDirectory()
-      defer { try? FileManager.default.removeItem(at: root) }
+      defer { try? fileManager.removeItem(at: root) }
       let bundled = try copyOfTrue(in: root, named: "bundled")
-      let launchd = FakeLaunchd(loaded: ["helper.label"], unloads: false)
+      let tools = root.appendingPathComponent("PrivilegedHelperTools", isDirectory: true)
+      try fileManager.createDirectory(
+        at: tools, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+      let installed = try copyOfFalse(in: tools, named: "helper.label")
+      let startupJob = root.appendingPathComponent("helper.label.plist")
+      try Data("<plist/>".utf8).write(to: startupJob)
+      let launchd = FakeLaunchd(loaded: ["helper.label"])
+      let jobData = try embeddedJob()
+
+      try SessionHelperLauncher.replace(
+        label: "helper.label", bundledHelper: bundled,
+        helperRequirement: Self.trueOrFalseRequirement, launchd: launchd,
+        installed: installed.path, persistentJob: startupJob.path, owner: geteuid(),
+        readEmbeddedJob: { _ in jobData })
+
+      XCTAssertTrue(fileManager.contentsEqual(atPath: bundled.path, andPath: installed.path))
+      XCTAssertFalse(fileManager.fileExists(atPath: startupJob.path))
+      XCTAssertTrue(launchd.isLoaded("helper.label"))
+      XCTAssertEqual(launchd.submitted, ["helper.label"])
+      XCTAssertEqual(try fileManager.contentsOfDirectory(atPath: tools.path), ["helper.label"])
+      let submitIndex = launchd.calls.firstIndex(of: "submit helper.label")
+      let removeBackupPlistIndex = launchd.calls.firstIndex {
+        $0.hasPrefix("root:/bin/rm -f ") && $0.contains(".plist-previous-")
+      }
+      XCTAssertNotNil(submitIndex)
+      XCTAssertNotNil(removeBackupPlistIndex)
+      XCTAssertLessThan(submitIndex ?? .max, removeBackupPlistIndex ?? .min)
+    }
+
+    func testSubmitFailureRestoresPreviousSessionHelperBinaryAndJob() throws {
+      let fileManager = FileManager.default
+      let root = try temporaryDirectory()
+      defer { try? fileManager.removeItem(at: root) }
+      let bundled = try copyOfTrue(in: root, named: "bundled")
+      let tools = root.appendingPathComponent("PrivilegedHelperTools", isDirectory: true)
+      try fileManager.createDirectory(
+        at: tools, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+      let installed = try copyOfFalse(in: tools, named: "helper.label")
+      let previous = try copyOfFalse(in: root, named: "previous-reference")
+      let launchd = FakeLaunchd(loaded: ["helper.label"], failFirstSubmit: true)
+      let jobData = try embeddedJob()
 
       XCTAssertThrowsError(
         try SessionHelperLauncher.replace(
           label: "helper.label", bundledHelper: bundled,
-          helperRequirement: Self.trueRequirement, launchd: launchd,
-          installed: root.appendingPathComponent("installed").path,
-          persistentJob: root.appendingPathComponent("absent.plist").path, owner: geteuid())
+          helperRequirement: Self.trueOrFalseRequirement, launchd: launchd,
+          installed: installed.path,
+          persistentJob: root.appendingPathComponent("absent.plist").path, owner: geteuid(),
+          readEmbeddedJob: { _ in jobData })
+      ) { error in
+        XCTAssertEqual(error as? SessionHelperLaunchError, .submitFailed("simulated"))
+      }
+
+      XCTAssertTrue(fileManager.contentsEqual(atPath: previous.path, andPath: installed.path))
+      XCTAssertTrue(launchd.isLoaded("helper.label"))
+      XCTAssertEqual(launchd.submitted, ["helper.label"])
+      XCTAssertEqual(try fileManager.contentsOfDirectory(atPath: tools.path), ["helper.label"])
+    }
+
+    func testSubmitFailureRestoresPreviousPersistentHelperAndStartupJob() throws {
+      let fileManager = FileManager.default
+      let root = try temporaryDirectory()
+      defer { try? fileManager.removeItem(at: root) }
+      let bundled = try copyOfTrue(in: root, named: "bundled")
+      let tools = root.appendingPathComponent("PrivilegedHelperTools", isDirectory: true)
+      try fileManager.createDirectory(
+        at: tools, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+      let installed = try copyOfFalse(in: tools, named: "helper.label")
+      let previous = try copyOfFalse(in: root, named: "previous-reference")
+      let startupJob = root.appendingPathComponent("helper.label.plist")
+      try Data("<plist/>".utf8).write(to: startupJob)
+      let launchd = FakeLaunchd(loaded: ["helper.label"], failFirstSubmit: true)
+      let jobData = try embeddedJob()
+
+      XCTAssertThrowsError(
+        try SessionHelperLauncher.replace(
+          label: "helper.label", bundledHelper: bundled,
+          helperRequirement: Self.trueOrFalseRequirement, launchd: launchd,
+          installed: installed.path, persistentJob: startupJob.path, owner: geteuid(),
+          readEmbeddedJob: { _ in jobData })
+      ) { error in
+        XCTAssertEqual(error as? SessionHelperLaunchError, .submitFailed("simulated"))
+      }
+
+      XCTAssertTrue(fileManager.contentsEqual(atPath: previous.path, andPath: installed.path))
+      XCTAssertTrue(fileManager.fileExists(atPath: startupJob.path))
+      XCTAssertTrue(launchd.isLoaded("helper.label"))
+      XCTAssertTrue(
+        launchd.calls.contains("root:/bin/launchctl bootstrap system \(startupJob.path)"))
+      XCTAssertEqual(launchd.submitted, [])
+      XCTAssertEqual(try fileManager.contentsOfDirectory(atPath: tools.path), ["helper.label"])
+    }
+
+    func testAJobThatWillNotUnloadStopsTheReplacement() throws {
+      let fileManager = FileManager.default
+      let root = try temporaryDirectory()
+      defer { try? fileManager.removeItem(at: root) }
+      let bundled = try copyOfTrue(in: root, named: "bundled")
+      let tools = root.appendingPathComponent("PrivilegedHelperTools", isDirectory: true)
+      try fileManager.createDirectory(
+        at: tools, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+      let installed = try copyOfFalse(in: tools, named: "helper.label")
+      let previous = try copyOfFalse(in: root, named: "previous-reference")
+      let launchd = FakeLaunchd(loaded: ["helper.label"], unloads: false)
+      let jobData = try embeddedJob()
+
+      XCTAssertThrowsError(
+        try SessionHelperLauncher.replace(
+          label: "helper.label", bundledHelper: bundled,
+          helperRequirement: Self.trueOrFalseRequirement, launchd: launchd,
+          installed: installed.path,
+          persistentJob: root.appendingPathComponent("absent.plist").path, owner: geteuid(),
+          readEmbeddedJob: { _ in jobData })
       ) { error in
         XCTAssertEqual(error as? SessionHelperLaunchError, .stillLoaded)
       }
-      XCTAssertEqual(
-        launchd.calls, ["remove helper.label", "root:/bin/launchctl bootout system/helper.label"])
+      XCTAssertTrue(fileManager.contentsEqual(atPath: previous.path, andPath: installed.path))
+      XCTAssertEqual(try fileManager.contentsOfDirectory(atPath: tools.path), ["helper.label"])
+      XCTAssertTrue(launchd.calls.contains("remove helper.label"))
+      XCTAssertTrue(launchd.calls.contains("root:/bin/launchctl bootout system/helper.label"))
     }
 
     // MARK: Fixtures
 
     private static let trueRequirement = #"anchor apple and identifier "com.apple.true""#
+    private static let trueOrFalseRequirement =
+      #"anchor apple and (identifier "com.apple.true" or identifier "com.apple.false")"#
 
     /// The job helper-plists links into a named-identity helper.
     private func embeddedJob(_ change: (inout [String: Any]) -> Void = { _ in }) throws -> Data {
@@ -268,6 +382,13 @@
       try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: copy.path)
       return copy
     }
+
+    private func copyOfFalse(in root: URL, named name: String = "previous") throws -> URL {
+      let copy = root.appendingPathComponent(name, isDirectory: false)
+      try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/false"), to: copy)
+      try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: copy.path)
+      return copy
+    }
   }
 
   /// Records what the launcher asks of launchd and runs the root steps as
@@ -276,12 +397,14 @@
     private let lock = NSLock()
     private var loaded: Set<String>
     private let unloads: Bool
+    private var failNextSubmit: Bool
     private var recorded: [String] = []
     private var jobs: [String] = []
 
-    init(loaded: Set<String> = [], unloads: Bool = true) {
+    init(loaded: Set<String> = [], unloads: Bool = true, failFirstSubmit: Bool = false) {
       self.loaded = loaded
       self.unloads = unloads
+      self.failNextSubmit = failFirstSubmit
     }
 
     var calls: [String] { lock.withLock { recorded } }
@@ -299,12 +422,26 @@
     }
 
     func submit(_ job: [String: Any]) throws {
-      lock.withLock { jobs.append(job["Label"] as? String ?? "") }
+      try lock.withLock {
+        let label = job["Label"] as? String ?? ""
+        recorded.append("submit \(label)")
+        if failNextSubmit {
+          failNextSubmit = false
+          throw SessionHelperLaunchError.submitFailed("simulated")
+        }
+        loaded.insert(label)
+        jobs.append(label)
+      }
     }
 
     func runAsRoot(_ arguments: [String], label: String) throws {
       lock.withLock { recorded.append("root:" + arguments.joined(separator: " ")) }
-      guard arguments.first != "/bin/launchctl" else { return }
+      if arguments.first == "/bin/launchctl" {
+        if arguments.dropFirst().first == "bootstrap" {
+          lock.withLock { _ = loaded.insert(label.replacingOccurrences(of: ".setup", with: "")) }
+        }
+        return
+      }
       let process = Process()
       process.executableURL = URL(fileURLWithPath: arguments[0])
       process.arguments = Array(arguments.dropFirst())

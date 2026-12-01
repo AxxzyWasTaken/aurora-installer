@@ -668,6 +668,9 @@
           guard request.operation == "install",
             ["free", "resize"].contains(request.candidateKind)
           else { throw EngineHandoffImportError.invalidRequest }
+          if let mode = request.developerInstallMode, mode != .installWithProxyMarker {
+            throw EngineHandoffImportError.invalidRequest
+          }
           if let name = request.developerStubName,
             DeveloperStubLayout.sanitizedStubName(name) != name
           {

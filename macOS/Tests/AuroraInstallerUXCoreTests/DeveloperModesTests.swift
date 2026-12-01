@@ -20,10 +20,10 @@
     }
 
     func testDeveloperModeParsesCLIFlagsAndStubName() {
-      XCTAssertEqual(DeveloperMode.installModeArgument(["app", "--proxy"]), .proxyOnly)
-      XCTAssertEqual(DeveloperMode.installModeArgument(["app", "--chainload"]), .chainload)
       XCTAssertEqual(
         DeveloperMode.installModeArgument(["app", "--proxy-marker"]), .installWithProxyMarker)
+      XCTAssertNil(DeveloperMode.installModeArgument(["app", "--proxy"]))
+      XCTAssertNil(DeveloperMode.installModeArgument(["app", "--chainload"]))
       XCTAssertNil(DeveloperMode.installModeArgument(["app"]))
 
       XCTAssertEqual(

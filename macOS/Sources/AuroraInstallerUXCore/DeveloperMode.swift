@@ -73,12 +73,12 @@
       return effectiveInstallMode != nil ? DeveloperStubLayout.defaultStubName : nil
     }
 
-    /// `--proxy`, `--chainload`, or `--proxy-marker`.
+    /// `--proxy-marker` (install + `aura-proxy` ESP marker).
+    /// `--proxy` and `--chainload` (no-Linux-root ESP-only partition layouts)
+    /// stay private until their partition/payload executor lands.
     public static func installModeArgument(
       _ arguments: [String] = CommandLine.arguments
     ) -> DeveloperInstallMode? {
-      if arguments.contains("--proxy") { return .proxyOnly }
-      if arguments.contains("--chainload") { return .chainload }
       if arguments.contains("--proxy-marker") { return .installWithProxyMarker }
       return nil
     }

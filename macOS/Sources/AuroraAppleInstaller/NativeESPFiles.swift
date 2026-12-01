@@ -322,25 +322,25 @@
         admitFilesystem: admitESPFilesystem)
       let systemStore = try store(systemURL, device: system.identifier)
       var entries = [Entry]()
-      let installsStage2 = package.developerInstallMode?.installsStage2 ?? true
-      if installsStage2 {
-        for entry in plan.entries {
-          let receiptName =
-            "native-esp-member-" + NativeStubFileStore.hash(Data(entry.member.name.utf8))
-          let identity: NativeStubFileIdentity
-          if try file.containsEvidence(receiptName) {
-            identity = try JSONDecoder().decode(
-              NativeStubFileIdentity.self, from: file.readEvidence(receiptName))
-            guard identity.bytes == entry.member.sizeBytes,
-              try espStore.identity(entry.path, maximum: entry.member.sizeBytes) == identity
-            else { throw NativeHandoffValidationError.changedContent }
-          } else {
-            identity = try await espStore.member(
-              entry.member, archive: plan.archive, at: entry.path)
-            try file.publishEvidence(encode(identity), identifier: receiptName)
-          }
-          entries.append(Entry(member: entry.member.name, path: entry.path, identity: identity))
+      // Keep the ESP layout written in every Developer boot mode (including
+      // proxy-only) so NativeRecoveryInstallation and Recovery's manifest stay
+      // consistent with Stage 1's stage2Path while aura-proxy opens the proxy.
+      for entry in plan.entries {
+        let receiptName =
+          "native-esp-member-" + NativeStubFileStore.hash(Data(entry.member.name.utf8))
+        let identity: NativeStubFileIdentity
+        if try file.containsEvidence(receiptName) {
+          identity = try JSONDecoder().decode(
+            NativeStubFileIdentity.self, from: file.readEvidence(receiptName))
+          guard identity.bytes == entry.member.sizeBytes,
+            try espStore.identity(entry.path, maximum: entry.member.sizeBytes) == identity
+          else { throw NativeHandoffValidationError.changedContent }
+        } else {
+          identity = try await espStore.member(
+            entry.member, archive: plan.archive, at: entry.path)
+          try file.publishEvidence(encode(identity), identifier: receiptName)
         }
+        entries.append(Entry(member: entry.member.name, path: entry.path, identity: identity))
       }
       var proxyMarkerIdentity: NativeStubFileIdentity?
       if package.developerInstallMode?.writesAuraProxyMarker == true {

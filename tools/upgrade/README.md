@@ -1,8 +1,8 @@
 # aurora-upgrade
 
-User-facing Linux command to upgrade an installed Aurora startup firmware stub
-(e.g. macOS 26.6.2 -> 27.2) in place via `aurora-stub` (`aurora-silicon/apfs`)
-and one Recovery visit.
+Upgrade the installed Aurora startup firmware stub from Linux using `aurora-stub`. See the [upgrade procedure](../../docs/upgrade.md) before you begin. Allow for two Recovery visits. Apple may ask for owner approval once to authorize the startup disk and again to enroll the bootloader.
+
+Use an `aurora-stub` build whose `inspect` output advertises `update-firmware capability: preserve-recovery-image`. Each existing Recovery generation must still open its original disk image during a firmware change. The helper preserves those links in the image swap transaction. The installer checks for this support before changing disk layout or disarming Finish Installation. Cancellation remains available.
 
 ## Usage
 

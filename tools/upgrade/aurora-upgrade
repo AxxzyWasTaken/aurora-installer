@@ -4,8 +4,7 @@
 
     sudo aurora-upgrade                 the one-time upgrade: checks, asks for
                                         confirmation, backs up, stages the new
-                                        firmware, and prepares the one Recovery
-                                        visit
+                                        firmware, and prepares Recovery
     sudo aurora-upgrade --check         the checks and the plan; writes nothing
     sudo aurora-upgrade --cancel        put the old firmware and startup volume
                                         back before Recovery has been started
@@ -47,8 +46,7 @@ WARNING_BASE = """
 This is a BREAKING CHANGE to how this Mac starts Linux.
 
   * It replaces the startup firmware of "{name}" ({old}) with macOS {target}'s.{grow_note}
-  * After this step, you must visit Recovery once: shut down, hold the power
-    button, and enter the Mac owner's password there. Have it ready.{fallback_note}
+  * {recovery_note}{fallback_note}
   * Linux, your files, and macOS are not changed.
   * Going back afterwards means reinstalling the startup firmware.
 
@@ -88,11 +86,9 @@ To undo everything before visiting Recovery (while still in Linux):
 """
 
 STAGE_ONLY_STEPS = """
-The new macOS {target} firmware is staged. It is not in use yet: Linux keeps
-starting with the old firmware until the stub's old policy is set aside and
-its Recovery enrolls the new firmware.
-
-To undo staging:
+The new macOS {target} firmware is staged. The old policy is still live.
+Stay in Linux. Do not enter Recovery from this checkpoint.
+Cancel staging before running the full upgrade.
   sudo aurora-upgrade --cancel
 """
 
@@ -455,6 +451,12 @@ class Upgrade:
             raise Stop(f"already on macOS {self.old} firmware: nothing to upgrade")
         if "no update in progress" not in self.state:
             raise Stop("an upgrade is already staged; use --cancel to undo it")
+        # Check before disarming or changing partition geometry. Older
+        # helpers swap the image shared by the old and new boot directories.
+        if "update-firmware capability: preserve-recovery-image" not in self.state.splitlines():
+            raise Stop("Update aurora-stub before continuing. This version cannot confirm "
+                       "that each Recovery generation will keep its matching disk image. "
+                       "Nothing was changed.")
         check_stage1_alignment(self.state, TARGET)
         self.check_space()
         if not self.stage_only:
@@ -670,7 +672,15 @@ class Upgrade:
                 f"to {self.grow_target_mb} MB (keeping the same partition, PARTUUID, "
                 "container UUID, and volume group)."
             )
+        recovery_note = (
+            "Stage only. Stay in Linux and cancel staging before the full upgrade."
+            if self.stage_only else
+            "Allow for two Recovery visits. Authorize the startup volume first.\n"
+            f'    After shutdown, hold power again and select "{self.name}" to enroll the\n'
+            "    bootloader. Each visit may require the Mac owner's password."
+        )
         print(WARNING_BASE.format(
+            recovery_note=recovery_note,
             name=self.name,
             old=f"macOS {self.old}",
             target=TARGET,

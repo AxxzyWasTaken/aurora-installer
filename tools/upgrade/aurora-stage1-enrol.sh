@@ -300,6 +300,51 @@ if [ "$DRY_RUN" -eq 1 ]; then
   exit 0
 fi
 
+# Decide before any owner prompt. Only Apple's Startup Disk owns the
+# authorization UI in an unpaired Recovery session. Opening the application
+# cannot prove selection, pairing or enrollment.
+check_recovery_pairing() {
+  validate_uuid "$LIVE_GROUP" || die "cannot verify the live volume group"
+  policy=$(LC_ALL=C "$BPUTIL_BIN" -d -v "$LIVE_GROUP" </dev/null) ||
+    die "could not read the selected volume group's Recovery policy"
+  # Match EnrollmentGate.swift. A current environment overrides the older
+  # OS Type field. Never infer pairing from a substring such as Not Paired.
+  state=$(printf '%s\n' "$policy" | awk -F: '
+    NF == 2 {
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", $1)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2)
+      if ($1 == "Current OS environment") { current++; env = tolower($2) }
+      if ($1 == "OS Type") { legacy++; kind = tolower($2) }
+      if ($1 == "OS Pairing Status") { count++; pairing = $2 }
+    }
+    END {
+      if (current == 0 && legacy == 1) env = kind
+      if (current > 1 || count != 1) exit 1
+      if (env != "one true recoveryos" && env != "ordinary recoveryos" && env != "recoveryos") exit 1
+      if (pairing == "Unpaired" || pairing == "Not Paired") print "startup-disk"
+      else if (pairing == "Paired" && env == "one true recoveryos") print "paired"
+      else exit 1
+    }
+  ') || die "cannot verify paired power-button Recovery for $VOL"
+  unset policy
+  case "$state" in
+    paired) return 0 ;;
+    startup-disk)
+      [ -n "$EXPECTED_GROUP" ] || die "Startup Disk requires a verified target group"
+      say "In Apple's Startup Disk, select the volume named ${VOL##*/} and authorize it there."
+      say "If it is missing or requires reinstallation, stop and leave Recovery open."
+      say "Enrollment is pending. Verify the selected disk and pairing before continuing."
+      # Recovery carries the app itself even when /usr/bin/open is absent.
+      app="/System/Applications/Utilities/Startup Disk.app/Contents/MacOS/Startup Disk"
+      [ -x "$app" ] && "$app" </dev/null >/dev/null 2>&1 ||
+        die "could not open Startup Disk. Choose Apple menu > Startup Disk."
+      exit 75 ;;
+    *) die "unknown Recovery pairing status" ;;
+  esac
+}
+
+check_recovery_pairing
+
 TMPBASE="${TMPDIR:-/private/var/tmp}"
 [ -d "$TMPBASE" ] || TMPBASE="/tmp"
 WORK_DIR="$TMPBASE/aurora-stage1-enrol.$$"

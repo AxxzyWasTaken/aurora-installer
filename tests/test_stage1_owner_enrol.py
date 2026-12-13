@@ -531,6 +531,11 @@ class RecoveryEnrolSecurityTests(unittest.TestCase):
             f"exp_user = {expected_user!r}\n"
             f"exp_pass = {expected_pass!r}\n"
             f"mode = {bputil_mode!r}\n"
+            "if sys.argv[1:3] == ['-d', '-v']:\n"
+            f"  assert sys.argv[3:] == [{VGID_J413!r}]\n"
+            "  print('OS Type: one true recoveryOS')\n"
+            "  print(os.environ.get('TEST_PAIRING', 'OS Pairing Status: Paired'))\n"
+            "  sys.exit(0)\n"
             "cnt_file = os.path.join(audit, 'bputil.count')\n"
             "n = int(open(cnt_file).read()) + 1 if os.path.exists(cnt_file) else 1\n"
             "open(cnt_file, 'w').write(str(n))\n"
@@ -719,6 +724,50 @@ class RecoveryEnrolSecurityTests(unittest.TestCase):
                 continue
             data = path.read_bytes()
             self.assertNotIn(secret.encode(), data, f"password leaked into file {path}!")
+
+    def test_unpaired_recovery_opens_startup_disk_without_an_enrolment_prompt(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            h = self._make_harness(tmp, expected_pass="unused")
+            # Point a disposable script copy at a fake app, never the host GUI.
+            app = "/System/Applications/Utilities/Startup Disk.app/Contents/MacOS/Startup Disk"
+            opener = tmp / "Startup Disk"
+            opener.write_text('#!/bin/sh\nprintf "%s" "$#" > "$OPEN_RESULT"\nexit "$OPEN_RC"\n')
+            opener.chmod(0o755)
+            runner = tmp / "runner"
+            script = ENROL_SCRIPT.read_text()
+            self.assertEqual(script.count(app), 1)
+            runner.write_text(script.replace(app, str(opener)))
+            result = tmp / "opened"
+            env = dict(h["env"], OPEN_RESULT=str(result),
+                       AURORA_PTY_HELPER=str(ENROL_SCRIPT.with_name("aurora-auth-pty.sh")))
+            cmd = ["sh", str(runner), "--esp-job", str(h["job"]),
+                   "--volume", str(h["vol"]), "--object", str(h["stage1"]),
+                   "--tty", str(tmp / "no-tty")]
+            for status, open_rc, expected in [
+                ("OS Pairing Status: Not Paired", 0, 75),
+                ("Current OS environment: ordinary recoveryOS\nOS Pairing Status: Not Paired", 0, 75),
+                ("OS Pairing Status: Unpaired", 1, 1),
+                ("Current OS environment: macOS\nOS Pairing Status: Paired", 0, 1),
+                ("OS Pairing Status: Paired\nOS Pairing Status: Not Paired", 0, 1),
+                ("Warning: Not Paired", 0, 1),
+            ]:
+                with self.subTest(status=status):
+                    result.unlink(missing_ok=True)
+                    r = subprocess.run(
+                        cmd, env=dict(env, TEST_PAIRING=status, OPEN_RC=str(open_rc)),
+                        stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=10,
+                    )
+                    self.assertEqual(r.returncode, expected, r.stdout + r.stderr)
+                    if expected == 75 or open_rc:
+                        self.assertEqual(result.read_text(), "0")
+                        self.assertIn("Enrollment is pending", r.stdout)
+                        if open_rc:
+                            self.assertIn("Apple menu", r.stderr)
+                    else:
+                        self.assertFalse(result.exists())
+                    self.assertNotIn("Password for", r.stdout + r.stderr)
+                    self.assertFalse(list(h["audit"].iterdir()))
 
     def test_interactive_single_prompt_no_echo_and_zero_leak(self):
         secret = "S3cr3t!Pass#2026"

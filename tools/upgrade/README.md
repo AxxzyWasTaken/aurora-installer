@@ -59,9 +59,13 @@ Linux never collects, stores, or transmits any macOS password:
    create a fresh `27.2` policy and enroll the bootloader. If any step fails,
    the original default startup volume and old firmware are restored
    automatically.
-5. Prints numbered instructions for Recovery, including creating the new `27.2`
-   `LocalPolicy` (`bless --mount "/Volumes/<stub>" --setBoot` or Startup Disk)
-   before expecting paired `27.2` 1TR.
+5. Prints instructions for authorizing the upgraded volume in Apple’s Startup Disk before entering paired Recovery.
+
+## Recovery authorization
+
+The runner checks the selected volume group and reads its pairing status before prompting. In unpaired Recovery, Apple’s Startup Disk is the only prompt. Select the named volume there. If it is missing or requires reinstallation, leave Recovery open. If the app is unavailable, use Apple menu → Startup Disk.
+
+Closing the app returns status 75 to the caller. Enrollment is pending. Do not mark the operation complete, swap the installer markers, retry authentication or restart automatically. Verify the selected disk and the updated policy before entering paired power-button Recovery. Only a verified paired session proceeds to the Stage 1 prompt. An ordinary session cannot be converted to a power-button session by selecting a volume.
 
 ## Tests
 

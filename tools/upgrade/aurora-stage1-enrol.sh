@@ -183,7 +183,9 @@ while [ $# -gt 0 ]; do
     --dry-run) DRY_RUN=1; shift ;;
     --lab-autofill) LAB_AUTOFILL=1; shift ;;
     -h|--help)
-      echo "usage: aurora-stage1-enrol.sh --volume VOL --object OBJ [--esp-job FILE | --owner USER] [--group VGID] [--bputil -nc] [--compress] [--restore-boot VOL] [--dry-run] [--lab-autofill --cred FILE]"
+      echo "usage: aurora-stage1-enrol.sh --volume VOL --object OBJ [--esp-job FILE | --owner USER] [--group VGID] [--bputil -nc] [--raw] [--compress] [--restore-boot VOL] [--dry-run] [--lab-autofill --cred FILE]"
+      echo "  --object expects a Mach-O file by default. Pass --raw for a raw Stage 1 image."
+      echo "  --compress applies only to Mach-O objects. Use --dry-run to check the planned arguments."
       exit 0 ;;
     *)
       die "unknown argument: $1" ;;

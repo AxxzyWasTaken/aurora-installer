@@ -17,7 +17,7 @@ installs, run from this installation's Recovery:
 
   * Linux checks the version against Apple's Software Update catalog for this
     Mac's board (read from the device tree, never from a model list), makes
-    room on the disk (``alongside``: shrinks the btrfs root) or plans to
+    room on the disk (``alongside``: shrinks the btrfs root, encrypted or not) or plans to
     reuse Aurora's space (``--replace``), and writes a request and a script
     with every value spelled out to Aurora's EFI partition.
   * In Recovery the script checks the disk is still as planned, creates the
@@ -278,6 +278,15 @@ def dev_id(dev, root):
     raise Refusal(f"{dev} isn't a device of the root file system.")
 
 
+def root_crypt(root):
+    """The dm-crypt mapping of an encrypted btrfs root, else None: a root the
+    disk rules can't read as one is then refused by root_devices."""
+    try:
+        return wd.root_crypt(root)
+    except (Refusal, OSError):
+        return None
+
+
 def mounts_of(node):
     # -r escapes blanks in mount points (\\x20), so one target per word.
     return sorted(set(run(["findmnt", "-rn", "-o", "TARGET", "--source", node],
@@ -314,14 +323,14 @@ def linux_parts(gpt, chosen, root_devs, mounts=mounts_of, fstab=None):
 
 
 def plan_alongside(gpt, chosen, layout, need, root="/", min_size=None, root_devs=None,
-                   mounts=mounts_of, fstab=None):
+                   mounts=mounts_of, fstab=None, crypt=None):
     """Find or make an unallocated gap of `need` bytes. Returns the plan's
     disk part: the gap, its predecessor and the Linux changes. Only free
     space before System Recovery that follows an Apple container or one of
     this installation's partitions counts (classify() has checked that
     System Recovery is the last partition)."""
     parts = gpt["parts"]
-    devs = root_devs if root_devs is not None else wd.root_devices(root)
+    devs = root_devs if root_devs is not None else wd.root_devices(root, crypt=crypt)
     recovery = parts[-1]["start"]
     roots = {os.path.realpath(d) for d in devs}
     ours = None
@@ -363,7 +372,16 @@ def plan_alongside(gpt, chosen, layout, need, root="/", min_size=None, root_devs
     gap_end = nxt["start"] // MIB * MIB
     shrink_by = -(-(end - (gap_end - need) // MIB * MIB) // MIB) * MIB
     new_size = rp["size"] - shrink_by
-    floor = (min_size if min_size is not None else btrfs_min_size(node, root)) + LINUX_MARGIN
+    # An encrypted root: the file system is on the volume, which starts after
+    # the LUKS header (`offset`) on the partition.
+    header = crypt["offset"] if crypt else 0
+    if crypt and (os.path.realpath(crypt["part"]) != node
+                  or header + crypt["length"] > rp["size"]):
+        raise Refusal(f"The encrypted root volume {crypt['name']} doesn't lie on {rp['node']} as "
+                      "expected. Use --replace, or free space by hand.")
+    fs_node = crypt["node"] if crypt else node
+    floor = ((min_size if min_size is not None else btrfs_min_size(fs_node, root)) + header
+             + LINUX_MARGIN)
     if new_size < floor:
         raise Refusal(f"Linux needs at least {gb(floor)} ({gb(floor - LINUX_MARGIN)} in use + "
                       f"{gb(LINUX_MARGIN)}); making {gb(need)} for macOS would leave it "
@@ -374,9 +392,13 @@ def plan_alongside(gpt, chosen, layout, need, root="/", min_size=None, root_devs
     if gap[1] < need:  # not reachable with the sizes above; never plan a short container
         raise Refusal(f"Shrinking {rp['node']} would leave {gb(gap[1])}; macOS {gb(need)} needs "
                       "more.")
-    return {"shrink": {"node": rp["node"], "uuid": rp["uuid"], "from": rp["size"],
-                       "to": new_size},
-            "gap": gap, "predecessor": rp}
+    change = {"node": rp["node"], "uuid": rp["uuid"], "from": rp["size"], "to": new_size}
+    if crypt:
+        # The file system ends where the smaller partition will; the open
+        # volume keeps its size until the restart and is never written past it.
+        change["crypt"] = {"node": crypt["node"], "name": crypt["name"], "offset": header,
+                           "fs": (new_size - header) // 4096 * 4096}
+    return {"shrink": change, "gap": gap, "predecessor": rp}
 
 
 def plan_replace(gpt, chosen, layout, need, root_devs, mounts=mounts_of, fstab=None):
@@ -418,7 +440,7 @@ def owner_of(layout, chosen, owner=None):
 
 
 def make_plan(installer, board, chosen, gpt, layout, mode, owner_state, size=None,
-              root="/", min_size=None, root_devs=None, mounts=mounts_of, fstab=None):
+              root="/", min_size=None, root_devs=None, mounts=mounts_of, fstab=None, crypt=None):
     need = needed_bytes(installer)
     if size:
         if size < need:
@@ -426,11 +448,11 @@ def make_plan(installer, board, chosen, gpt, layout, mode, owner_state, size=Non
                           f"({gb(need)}).")
         need = size
     if mode == "replace":
-        devs = root_devs if root_devs is not None else wd.root_devices(root)
+        devs = root_devs if root_devs is not None else wd.root_devices(root, crypt=crypt)
         disk = plan_replace(gpt, chosen, layout, need, devs, mounts, fstab)
     else:
         disk = plan_alongside(gpt, chosen, layout, need, root, min_size, root_devs, mounts,
-                              fstab)
+                              fstab, crypt)
     if owner_state.get("account") and owner_state.get("problem") and not layout["macos"]:
         raise Refusal(
             f"This Mac has no macOS, and this installation's recovery account can't approve a new "
@@ -532,6 +554,10 @@ def plan_text(plan):
         s = plan["shrink"]
         L.append(f"  1. Shrink the btrfs root file system and its partition {s['node']} from "
                  f"{gb(s['from'])} to {gb(s['to'])} (online; files are kept).")
+        if s.get("crypt"):
+            L.append(f"     The root is encrypted: the file system inside {s['crypt']['name']} is "
+                     "shrunk and the partition table is changed on disk. The open volume keeps "
+                     "its size until this Mac restarts; no passphrase is asked.")
         n = 2
     else:
         n = 1
@@ -971,7 +997,8 @@ def build(a):
                       "build; Apple usually refuses to install those. Add --older to try anyway.")
     state = owner_of(layout, chosen, a.owner_fn)
     plan = make_plan(inst, board, chosen, gpt, layout, "replace" if a.replace else "alongside",
-                     state, size=a.size, root=a.root, fstab=fstab_targets(a.fstab))
+                     state, size=a.size, root=a.root, fstab=fstab_targets(a.fstab),
+                     crypt=root_crypt(a.root))
     if not a.no_check:
         info = check_manifest(inst, board)
         print(f"Checked the installer on Apple's server: BuildManifest has {board} "
@@ -991,13 +1018,18 @@ def cmd_plan(a):
 
 def shrink(plan, root):
     s = plan["shrink"]
-    devid = dev_id(s["node"], root)
-    run(["btrfs", "filesystem", "resize", f"{devid}:{s['to']}", root])
+    c = s.get("crypt")
+    devid = dev_id(c["node"] if c else s["node"], root)
+    run(["btrfs", "filesystem", "resize", f"{devid}:{c['fs'] if c else s['to']}", root])
     ss = plan["sector"]
     start = next(p["start"] for p in plan["partitions"] if p["uuid"] == s["uuid"])
     number = re.search(r"(\d+)$", s["node"]).group(1)
     run(["sfdisk", "--no-reread", "--no-tell-kernel", "-N", number, plan["disk"]],
         input=f"{start // ss},{s['to'] // ss}\n")
+    if c:
+        # The kernel keeps the old partition size under the open volume until
+        # the restart; apply checks the table on disk.
+        return
     run(["partx", "--update", "--nr", number, plan["disk"]])
     run(["udevadm", "settle"], check=False)
     got = int(run(["blockdev", "--getsize64", s["node"]]).strip())
@@ -1054,9 +1086,9 @@ To undo before that: sudo aurora-restore cancel""")
     return 0
 
 
-def regrow_plan(gpt, root, root_devs=None):
+def regrow_plan(gpt, root, root_devs=None, crypt=None):
     """The btrfs root partition and the free space right after it."""
-    devs = root_devs if root_devs is not None else wd.root_devices(root)
+    devs = root_devs if root_devs is not None else wd.root_devices(root, crypt=crypt)
     if len(devs) != 1:
         raise Refusal("The root file system spans several partitions; grow it by hand.")
     node = os.path.realpath(devs[0])
@@ -1084,12 +1116,17 @@ def cmd_cancel(a):
     disk = a.disk or wd.disk_of(chosen["esp"])
     gpt = wd.read_gpt(disk)
     try:
-        rp, free = regrow_plan(gpt, a.root)
+        crypt = root_crypt(a.root)
+        rp, free = regrow_plan(gpt, a.root, crypt=crypt)
     except Refusal:
         if a.regrow:
             raise
         return 0  # the request is gone; the grow hint just doesn't apply here
     if free < GIB:
+        # An encrypted root whose partition was grown before the last restart:
+        # the volume follows the partition at unlock, the file system here.
+        if crypt and a.regrow and not a.dry_run:
+            return grow_fs(rp, rp["size"], crypt, a.root)
         return 0
     if not a.regrow:
         print(f"{gb(free)} after the root partition {rp['node']} is free; `aurora-restore cancel "
@@ -1109,7 +1146,25 @@ def cmd_cancel(a):
     if got != rp["size"] + free:
         raise Refusal(f"{rp['node']} is {got} bytes, expected {rp['size'] + free}; check "
                       f"`sfdisk -l {disk}`.")
-    run(["btrfs", "filesystem", "resize", f"{dev_id(rp['node'], a.root)}:max", a.root])
+    return grow_fs(rp, rp["size"] + free, root_crypt(a.root) if crypt else None, a.root)
+
+
+def crypt_reaches(crypt, part_size):
+    """Whether the open encrypted volume ends where its partition does."""
+    return crypt["length"] >= part_size - crypt["offset"] - MIB
+
+
+def grow_fs(rp, part_size, crypt, root):
+    """Grow the btrfs root to its device. An encrypted volume opened while its
+    partition was smaller only grows at the next unlock."""
+    if crypt and not crypt_reaches(crypt, part_size):
+        print(f"The partition {rp['node']} is {gb(part_size)} again. The encrypted volume "
+              f"{crypt['name']} was opened at its smaller size and follows at the next start: "
+              "restart, then run `sudo aurora-restore cancel --regrow` once more to grow the "
+              "file system.")
+        return 0
+    node = crypt["node"] if crypt else rp["node"]
+    run(["btrfs", "filesystem", "resize", f"{dev_id(node, root)}:max", root])
     print("Done.")
     return 0
 

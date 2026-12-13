@@ -879,6 +879,51 @@ class Unaligned(unittest.TestCase):
         self.assertIsNone(p["shrink"])
         self.assertGreaterEqual(p["gap"][1], need)
 
+    CRYPT = {"node": "/dev/dm-0", "name": "root", "part": "/dev/x2", "offset": 16 * MIB,
+             "length": 4 * GIB - 16 * MIB}
+
+    def test_encrypted_root_shrinks_the_file_system_inside_the_volume(self):
+        need = 2 * GIB
+        g = self.gpt(0, 0)
+        root = g["parts"][1]
+        p = ar.plan_alongside(g, {"esp": "E"}, None, need, min_size=0, root_devs=["/dev/x2"],
+                              mounts=lambda n: [], fstab=set(), crypt=self.CRYPT)
+        s = p["shrink"]
+        self.assertEqual(s["node"], "/dev/x2")
+        self.assertEqual(s["crypt"]["node"], "/dev/dm-0")
+        # The file system ends inside the smaller partition, after the header.
+        self.assertLessEqual(s["crypt"]["offset"] + s["crypt"]["fs"], s["to"])
+        self.assertGreater(s["crypt"]["offset"] + s["crypt"]["fs"], s["to"] - MIB)
+        self.assertEqual(s["crypt"]["fs"] % 4096, 0)
+        self.assertGreaterEqual(p["gap"][1], need)
+        self.assertGreaterEqual(p["gap"][0], root["start"] + s["to"])
+
+    def test_encrypted_root_counts_the_header_in_what_linux_needs(self):
+        need = 2 * GIB
+        g = self.gpt(0, 0)
+        kw = dict(root_devs=["/dev/x2"], mounts=lambda n: [], fstab=set(), crypt=self.CRYPT)
+        saved, ar.LINUX_MARGIN = ar.LINUX_MARGIN, 0
+        self.addCleanup(setattr, ar, "LINUX_MARGIN", saved)
+        size = ar.plan_alongside(g, {"esp": "E"}, None, need, min_size=0, **kw)["shrink"]["to"]
+        ar.plan_alongside(g, {"esp": "E"}, None, need, min_size=size - 16 * MIB, **kw)
+        with self.assertRaises(ar.Refusal):
+            ar.plan_alongside(g, {"esp": "E"}, None, need, min_size=size - 16 * MIB + 4096, **kw)
+
+    def test_encrypted_volume_on_another_partition_refuses(self):
+        g = self.gpt(0, 0)
+        with self.assertRaises(ar.Refusal):
+            ar.plan_alongside(g, {"esp": "E"}, None, 2 * GIB, min_size=0, root_devs=["/dev/x2"],
+                              mounts=lambda n: [], fstab=set(),
+                              crypt=dict(self.CRYPT, part="/dev/x9"))
+
+    def test_plain_root_plan_has_no_crypt_part(self):
+        p = self.plan(self.gpt(0, 0), 2 * GIB)
+        self.assertNotIn("crypt", p["shrink"])
+
+    def test_regrown_volume_must_reach_its_partition_before_the_file_system_grows(self):
+        self.assertTrue(ar.crypt_reaches(self.CRYPT, 4 * GIB))
+        self.assertFalse(ar.crypt_reaches(self.CRYPT, 6 * GIB))
+
     def test_shrink_leaves_an_aligned_gap_of_need(self):
         for pad in (0, self.K4, 5 * self.K4):
             for after in (0, self.K4, 3 * MIB + self.K4):
@@ -904,7 +949,8 @@ class Cancel(unittest.TestCase):
         gpt = {"disk": "/dev/x", "parts": [], "first": 0, "last": 0, "sector": 512}
         for name, fn in (("read_chosen", lambda _: {"esp": "E"}),
                          ("read_gpt", lambda _: gpt),
-                         ("root_devices", lambda _root: ["/dev/x2", "/dev/x3"])):
+                         ("root_crypt", lambda _root: None),
+                         ("root_devices", lambda _root, crypt=None: ["/dev/x2", "/dev/x3"])):
             orig = getattr(wd, name)
             setattr(wd, name, fn)
             self.addCleanup(setattr, wd, name, orig)

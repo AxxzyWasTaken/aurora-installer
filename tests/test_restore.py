@@ -839,6 +839,31 @@ class RecoveryScript(DiskImage):
             self.assertFalse([c for c in calls if not c.startswith(("info ", "list "))])
 
 
+class ProductName(unittest.TestCase):
+    def test_messages_use_the_product_file(self):
+        tools = os.path.join(HERE, "..", "tools")
+        with tempfile.TemporaryDirectory() as d:
+            for source in ("restore/aurora_restore.py", "restore/apple_remote.py",
+                           "whole-disk/aurora_whole_disk.py", "../asahi_firmware/apfs_ro.py"):
+                shutil.copy(os.path.join(tools, source), d)
+            script = os.path.join(d, "aurora_restore.py")
+            plain = subprocess.run([sys.executable, "-I", script, "dfu-help"], check=True,
+                                   capture_output=True, text=True).stdout
+            self.assertIn("Aurora included", plain)
+            with open(os.path.join(d, "product"), "w", encoding="utf-8") as f:
+                f.write("Omarchy\n")
+            named = subprocess.run([sys.executable, "-I", script, "dfu-help"], check=True,
+                                   capture_output=True, text=True).stdout
+            self.assertIn("Omarchy included", named)
+            self.assertNotIn("Aurora", named)
+            code = ("import aurora_restore as ar\n"
+                    "p = {'installer': {'version': '27.2.1'}, 'mode': 'replace'}\n"
+                    "print(ar.phrase(p)); print(ar.OWN_RECOVERY)\n")
+            out = subprocess.run([sys.executable, "-c", code], check=True, capture_output=True,
+                                 text=True, env=dict(os.environ, PYTHONPATH=d)).stdout
+            self.assertEqual(out, "replace Omarchy with macOS 27.2.1\nOmarchy's Recovery\n")
+
+
 class Unaligned(unittest.TestCase):
     """GPT boundaries on 4 KiB, not MiB: the gap diskutil can use is smaller
     than the free extent, and the plan must still hold `need`."""

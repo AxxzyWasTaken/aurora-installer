@@ -36,6 +36,7 @@ import mmap
 import os
 import plistlib
 import re
+import shlex
 import signal
 import stat
 import struct
@@ -87,6 +88,10 @@ MOVED = ("stub", "esp", "boot")
 MOVE_NAMES = {"stub": "startup container", "esp": "EFI partition", "boot": "/boot partition"}
 CHUNK = 4 * MIB
 RUN_DIR = "/run/aurora-whole-disk"
+# Optional: a command `move` and `claim` start as `<command> PERCENT TEXT` to
+# show how far they are (a boot splash, say). PERCENT is 0-100, or empty when
+# the step has no measure. Unset, nothing is started.
+PROGRESS_ENV = "AURORA_WHOLE_DISK_PROGRESS"
 # Test-only fault injection (tools/whole-disk/image-test.sh): when this names a
 # point, the tool kills itself there with SIGKILL; "fail-sync-<stub|esp|boot>"
 # skips the kernel update after that partition's table write and
@@ -1267,6 +1272,85 @@ def exclusive(node, what):
         os.close(fd)
 
 
+class Progress:
+    """Reports to the PROGRESS_ENV command. It is never waited for: while the
+    root is frozen a child that writes to it would not end until the thaw,
+    so a report is skipped while the one before it still runs."""
+
+    def __init__(self, clock=time.monotonic, start=subprocess.Popen, pause=time.sleep):
+        self.clock, self.start, self.pause = clock, start, pause
+        self.shown = None
+        self.child = None
+        self.last = None
+        self.meter = None
+
+    def say(self, percent, text, force=True, hold=0):
+        """With `hold`, the report is given that many seconds to be seen
+        (the last one before a restart): it waits for the report before it,
+        then for this one, and for the rest of the time."""
+        argv = shlex.split(os.environ.get(PROGRESS_ENV, ""))
+        if not argv:
+            return
+        now = self.clock()
+        if not force and self.last is not None and now - self.last < 1:
+            return
+        until = now + hold
+        while self.child is not None and self.child.poll() is None:
+            if self.clock() >= until:
+                return
+            self.pause(0.1)
+        self.last = now
+        try:
+            self.child = self.start(
+                argv + ["" if percent is None else str(percent), text],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True)
+        except OSError:
+            self.child = None
+        if hold:
+            self.pause(max(until - self.clock(), 0))
+
+    def measure(self, total, text, lo=0, hi=100):
+        """Until `done`, every chunk read from the disk counts toward `total`
+        bytes, shown between `lo` and `hi` percent with the time left."""
+        self.meter = {"total": max(total, 1), "at": 0, "text": text, "lo": lo, "hi": hi,
+                      "since": self.clock()}
+        self.shown = None
+        self.say(lo, text + ".")
+
+    def add(self, n):
+        m = self.meter
+        if m is None:
+            return
+        m["at"] = min(m["at"] + n, m["total"])
+        spent = self.clock() - m["since"]
+        left = ""
+        if spent >= 5 and m["at"]:
+            # The estimate wavers around each minute: it only goes down, unless
+            # the copy slowed by more than a minute.
+            minutes = int((m["total"] - m["at"]) * spent / m["at"]) // 60 + 1
+            if self.shown is None or minutes < self.shown or minutes > self.shown + 1:
+                self.shown = minutes
+            left = ", " + time_left(self.shown)
+        self.say(m["lo"] + (m["hi"] - m["lo"]) * m["at"] // m["total"],
+                 m["text"] + left + ".", force=False)
+
+    def done(self):
+        self.meter = None
+
+
+def time_left(minutes):
+    if minutes <= 1:
+        return "less than a minute left"
+    if minutes < 60:
+        return f"about {minutes} minutes left"
+    return f"about {minutes // 60} h {minutes % 60} min left"
+
+
+PROGRESS = Progress()
+KEEP_ON = "Don't turn off your Mac"
+
+
 class Direct:
     """Unbuffered (O_DIRECT) access to a block device, so what is read is
     what is on the disk, not a cached page."""
@@ -1288,6 +1372,7 @@ class Direct:
                     raise Refusal(f"Short read at byte {off + done}.")
                 yield done, mv
             done += k
+            PROGRESS.add(k)
 
     def read(self, off, n):
         out = bytearray()
@@ -1598,6 +1683,7 @@ def crypt_move(a, disk, gpt, plan, crypt, note):
                       "(aurora-whole-disk-move.service), because the Mac has to restart right "
                       "after; restart.")
     note("moving-root")
+    PROGRESS.say(a.progress_from, f"Moving {PRODUCT} into the space macOS had. {KEEP_ON}.")
     with frozen(a.root):
         fs = btrfs_devs(a.root)[0]
         need = crypt_need(crypt, fs["size"], part["size"])
@@ -1608,12 +1694,16 @@ def crypt_move(a, disk, gpt, plan, crypt, note):
               "system is frozen meanwhile.", flush=True)
         with disk_locked(disk):
             dev = Direct(disk, write=True)
+            # One copy and two reads to compare them: three passes over `need`.
+            PROGRESS.measure(3 * need, f"Moving {PRODUCT} into the space macOS had. {KEEP_ON}",
+                             lo=a.progress_from)
             try:
                 src_sum = dev.copy(part["start"], new["start"], need, progress=True)
                 test_stop("copied-root")
                 dst_sum = dev.sha256(new["start"], need)
                 again = dev.sha256(part["start"], need)
             finally:
+                PROGRESS.done()
                 dev.close()
             if not src_sum == dst_sum == again:
                 raise Refusal(f"The copy of the encrypted root doesn't match it (sha256 {src_sum} "
@@ -1628,6 +1718,7 @@ def crypt_move(a, disk, gpt, plan, crypt, note):
         note("moved-root", rootSha256=dst_sum, rootCopied=need)
         print(f"Moved the encrypted root to byte {new['start']} (sha256 {dst_sum}). Restarting "
               "so it is opened from there; the file system grows after that.", flush=True)
+        PROGRESS.say(100, "Restarting to finish.", hold=3)
         if not testing:
             restart_now()
     return 3
@@ -1648,6 +1739,7 @@ def crypt_prepare(a, st, crypt, note):
               "its encrypted partition fits into the space macOS had; this can take a while.",
               flush=True)
         note("root-shrinking", shrinkTo=target)
+        PROGRESS.say(None, f"Making room to move {PRODUCT}. {KEEP_ON}.")
         run(["btrfs", "filesystem", "resize", f"{fs['devid']}:{target}", a.root])
         got = btrfs_devs(a.root)[0]["size"]
         if got > target:
@@ -1736,6 +1828,7 @@ def move_gate(gpt, chosen):
 
 
 def cmd_move(a):
+    a.progress_from = 0
     chosen = read_chosen(a.chosen)
     run(["udevadm", "settle", "--timeout=30"], check=False)
     disk = a.disk or disk_of(chosen["esp"])
@@ -1845,8 +1938,14 @@ def cmd_move(a):
             return 1
     rec["v2"] = plan
 
+    todo = MOVED[MOVED.index(st["next"]):]
+    # With an encrypted root next, the small partitions take the bar's first tenth.
+    a.progress_from = 10 if crypt else 0
+    PROGRESS.measure(3 * sum(plan["moves"][k]["size"] for k in todo),
+                     f"Moving {PRODUCT}'s startup files. {KEEP_ON}",
+                     hi=10 if crypt else 100)
     try:
-        for k in MOVED[MOVED.index(st["next"]):]:
+        for k in todo:
             note(f"moving-{k}")
             started = True
             part = next(p for p in gpt["parts"] if p["uuid"] == plan["moves"][k]["uuid"])
@@ -1854,7 +1953,9 @@ def cmd_move(a):
             rec.setdefault("sha256", {})[k] = digest
             note(f"moved-{k}")
             test_stop(f"moved-{k}")
+        PROGRESS.done()
     except Exception as e:
+        PROGRESS.done()
         now = read_gpt(disk)
         stale = stale_parts(disk, now, {m["uuid"] for m in plan["moves"].values()})
         if stale:
@@ -1884,6 +1985,7 @@ def cmd_move(a):
         return move_root()
     print("Moved the startup container, the EFI partition and /boot; "
           "aurora-whole-disk-claim.service moves the root next.")
+    PROGRESS.say(None, f"Moving {PRODUCT} into the space macOS had. {KEEP_ON}.")
     return 0
 
 
@@ -1951,6 +2053,7 @@ def claim_root(a, disk, chosen, record, v2, st, done_path, path):
             print(f"Moving the root file system from {st['old']['node']} to {st['new']['node']} "
                   "(btrfs device remove; this takes a while, and continues after a restart).",
                   flush=True)
+            PROGRESS.say(None, f"Moving {PRODUCT} into the space macOS had. {KEEP_ON}.")
             argv = ["btrfs", "device", "remove", st["old"]["node"], a.root]
             if os.environ.get(TEST_STOP) == "fail-remove":
                 argv = ["sh", "-c", "echo 'test: device remove fails' >&2; exit 1"]
@@ -2019,6 +2122,7 @@ def claim_root(a, disk, chosen, record, v2, st, done_path, path):
             dev = next((d for d in btrfs_devs(a.root) if d["path"] == on), None)
             if dev is None:
                 raise Refusal(f"btrfs doesn't list {on}.")
+            PROGRESS.say(None, f"Growing {PRODUCT} to fill the disk.")
             run(["btrfs", "filesystem", "resize", f"{dev['devid']}:max", a.root])
             got = next(d for d in btrfs_devs(a.root) if d["devid"] == dev["devid"])["size"]
             if got < room - MIB:

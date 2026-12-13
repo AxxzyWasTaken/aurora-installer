@@ -928,6 +928,121 @@ class RawGpt(unittest.TestCase):
                          live["last"])
 
 
+class ProgressReports(unittest.TestCase):
+    """The optional progress command (AURORA_WHOLE_DISK_PROGRESS)."""
+
+    class Child:
+        def __init__(self, running):
+            self.running = running
+
+        def poll(self):
+            return None if self.running else 0
+
+    def reporter(self, command="show --now", running=False):
+        self.now, self.calls = 0.0, []
+
+        def start(argv, **kw):
+            self.calls.append(argv)
+            self.assertTrue(kw["start_new_session"])
+            return self.Child(running)
+
+        old = os.environ.get(wd.PROGRESS_ENV)
+        if command is None:
+            os.environ.pop(wd.PROGRESS_ENV, None)
+        else:
+            os.environ[wd.PROGRESS_ENV] = command
+        self.addCleanup(lambda: os.environ.pop(wd.PROGRESS_ENV, None) if old is None
+                        else os.environ.__setitem__(wd.PROGRESS_ENV, old))
+        def pause(seconds):
+            self.now += seconds
+
+        return wd.Progress(clock=lambda: self.now, start=start, pause=pause)
+
+    def test_nothing_is_started_without_the_variable(self):
+        p = self.reporter(command=None)
+        p.measure(100, "Moving")
+        p.add(50)
+        p.say(100, "Restarting")
+        self.assertEqual(self.calls, [])
+
+    def test_bytes_become_a_percentage_between_the_bounds_with_the_time_left(self):
+        p = self.reporter()
+        p.measure(1000, "Moving", lo=10, hi=100)
+        self.assertEqual(self.calls, [["show", "--now", "10", "Moving."]])
+        self.now = 2
+        p.add(100)
+        self.assertEqual(self.calls[-1], ["show", "--now", "19", "Moving."])
+        self.now = 10
+        p.add(400)  # half done in 10 s: 10 s to go
+        self.assertEqual(self.calls[-1], ["show", "--now", "55", "Moving, less than a minute left."])
+        self.now = 200
+        p.add(1)  # slower by more than a minute: the estimate may go up
+        self.assertEqual(self.calls[-1][3], "Moving, about 4 minutes left.")
+        self.now = 202
+        p.add(1)
+        self.assertEqual(self.calls[-1][3], "Moving, about 4 minutes left.")
+        self.now = 1000
+        p.add(10_000)
+        self.assertEqual(self.calls[-1][2], "100")
+        p.done()
+        p.add(1)
+        self.assertEqual(len(self.calls), 6)
+
+    def test_the_estimate_does_not_waver_at_a_minute_boundary(self):
+        p = self.reporter()
+        p.measure(1000, "Moving")
+        self.now = 100
+        p.add(400)  # 150 s to go: 3 minutes
+        self.now = 101
+        p.add(110)  # 97 s: 2 minutes
+        self.now = 130
+        p.add(1)  # 124 s, which alone would say 3 again
+        self.assertEqual([c[3] for c in self.calls[1:]],
+                         ["Moving, about 3 minutes left.", "Moving, about 2 minutes left.",
+                          "Moving, about 2 minutes left."])
+
+    def test_the_last_report_before_a_restart_is_held(self):
+        p = self.reporter()
+        p.say(100, "Restarting", hold=3)
+        self.assertEqual(self.calls, [["show", "--now", "100", "Restarting"]])
+        self.assertEqual(self.now, 3)
+
+    def test_a_held_report_gives_up_on_a_report_that_never_ends(self):
+        p = self.reporter(running=True)
+        p.say(1, "Moving")
+        p.say(100, "Restarting", hold=3)
+        self.assertEqual(len(self.calls), 1)
+        self.assertLess(self.now, 4)
+
+    def test_at_most_one_report_a_second_while_measuring(self):
+        p = self.reporter()
+        p.measure(1000, "Moving")
+        for _ in range(5):
+            self.now += 0.3
+            p.add(1)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_a_report_is_skipped_while_the_one_before_still_runs(self):
+        p = self.reporter(running=True)
+        p.say(None, "Growing")
+        self.assertEqual(self.calls, [["show", "--now", "", "Growing"]])
+        self.now = 60
+        p.say(100, "Restarting")
+        self.assertEqual(len(self.calls), 1)
+
+    def test_a_missing_command_is_ignored(self):
+        os.environ[wd.PROGRESS_ENV] = "/nonexistent/progress-command"
+        self.addCleanup(os.environ.pop, wd.PROGRESS_ENV, None)
+        p = wd.Progress()
+        p.say(1, "Moving")
+        self.assertIsNone(p.child)
+
+    def test_time_left(self):
+        self.assertEqual(wd.time_left(1), "less than a minute left")
+        self.assertEqual(wd.time_left(2), "about 2 minutes left")
+        self.assertEqual(wd.time_left(182), "about 3 h 2 min left")
+
+
 class SmallChecks(unittest.TestCase):
     def test_read_gpt_needs_sector_size(self):
         orig = wd.run

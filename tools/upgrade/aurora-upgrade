@@ -27,6 +27,7 @@ import os
 import re
 import subprocess
 import sys
+import uuid
 
 TARGET = "27.2"
 MIN_FREE_MB = 2048
@@ -130,12 +131,12 @@ def parse_bless_volumes(text):
         line = raw.strip()
         if not line:
             continue
-        if ") " in line:
-            head, tail = line.split(") ", 1)
-            if head.isdigit():
-                line = tail.strip()
-        is_default = line.startswith("*")
-        name = line.lstrip("*").strip()
+        # aurora-bless emits "*2) Aurora". Older output puts the star
+        # after the number, or has no ordinal at all.
+        before = line.startswith("*")
+        line = re.sub(r"^[0-9]+\)\s+", "", line.removeprefix("*").strip())
+        is_default = before or line.startswith("*")
+        name = line.removeprefix("*").strip()
         if name:
             volumes.append((name, is_default))
     return volumes
@@ -151,12 +152,15 @@ def check_stage1_alignment(inspect_text, target=TARGET):
         return
     for raw in inspect_text.splitlines():
         line = raw.strip()
-        if (line.startswith("enrolled Stage 1:") or line.startswith("boot.bin:")) and "16 kib aligned: no" in line.lower():
-            raise Stop(
-                f"the startup volume's bootloader is not 16 KiB aligned ({line}); "
-                f"macOS {target} refuses non-16 KiB-aligned bootloaders. "
-                "Update and enroll a 16 KiB-aligned bootloader first. Nothing was changed."
-            )
+        if "16 kib aligned: no" not in line.lower():
+            continue
+        if line.startswith("enrolled Stage 1:"):
+            raise Stop(f"the enrolled Stage 1 is not 16 KiB aligned ({line}). "
+                       f"Enroll an aligned bootloader before upgrading to macOS {target}. Nothing was changed.")
+        if line.startswith("boot.bin:"):
+            raise Stop(f"Finish Installation's boot.bin is not 16 KiB aligned ({line}). "
+                       f"Replace the installer payload before upgrading to macOS {target}. "
+                       "The enrolled Stage 1 is checked separately. Nothing was changed.")
 
 
 def parse_container_space(inspect_text):
@@ -312,29 +316,72 @@ def parent_disk_of(part_device):
     raise Stop(f"cannot determine parent disk for {part_device}")
 
 
-def select_fallback(stub_name, current_default, volumes, requested=None):
-    """Return (fallback_name, needs_default_switch) or raise Stop if none exists."""
+def policy_groups(listing):
+    """Find groups with nonempty main and recovery files in live LocalPolicy directories."""
+    main, recovery = set(), set()
+    for row in listing.splitlines():
+        fields = row.split("\t")
+        if len(fields) < 7 or fields[1] != "f" or not fields[6].isdigit() or int(fields[6]) == 0:
+            continue
+        match = re.fullmatch(r"/([0-9a-f-]{36})/LocalPolicy/([0-9a-f]{96})(\.recovery)?\.img4",
+                             fields[0], re.IGNORECASE)
+        if match:
+            group, generation, suffix = match.groups()
+            (recovery if suffix else main).add((group.upper(), generation.upper()))
+    return {group for group, _ in main & recovery}
+
+
+def grouped_volumes(info):
+    """Read grouped volume names from apfuse info. Bless can select a group by a Data alias."""
+    for section in re.split(r"^volume slot ", info, flags=re.MULTILINE)[1:]:
+        name = re.match(r"[0-9]+: (.+)$", section, re.MULTILINE)
+        group = re.search(r"^  group uuid +([0-9a-f-]+)$", section, re.MULTILINE | re.IGNORECASE)
+        if name and group:
+            yield (name[1], str(uuid.UUID(group[1])).upper(),
+                   bool(re.search(r"^  role +system\(", section, re.MULTILINE)),
+                   bool(re.search(r"^  sealed +true$", section, re.MULTILINE)))
+
+
+def usable_stub_policy(report):
+    """Require the main policy of a sibling stub to name its active boot and enrolled object."""
+    boot = re.search(r"^  boot policy [^\n]+\n(.*?)^  recovery policy ", report,
+                     re.MULTILINE | re.DOTALL)
+    if (not boot or "state: installed" not in report.splitlines()
+            or not re.search(r"^journal .+: no update in progress$", report, re.MULTILINE)):
+        return False
+    return {
+        "    nsih is Preboot's boot/active: yes",
+        "    coih is SHA-384 of the fuOS manifest: yes",
+        "    coih names the enrolled object: yes",
+        "    the enrolled object carries that manifest: yes",
+    }.issubset(boot[1].splitlines())
+
+
+def select_fallback(stub_name, current_default, volumes, requested=None, *, eligible):
+    """Return (fallback_name, needs_default_switch) or refuse an ambiguous selection."""
     names = [name for name, _ in volumes]
-    if requested:
-        if requested == stub_name:
-            raise Stop(f'fallback volume cannot be "{stub_name}" itself. Nothing was changed.')
-        if names and requested not in names:
-            raise Stop(f'fallback volume "{requested}" was not found by aurora-bless. Nothing was changed.')
-        return requested, (current_default == stub_name)
-    if current_default and current_default != stub_name:
-        return current_default, False
-    others = [name for name in names if name != stub_name]
-    if not others:
-        raise Stop(
-            f'"{stub_name}" is the only startup volume on this Mac; another startup '
-            "volume (such as macOS) is required during the upgrade window. Nothing was changed."
-        )
-    # Prefer macOS ("Macintosh HD") or any non-target volume cleanly; another
-    # Aurora stub is also a valid fallback if present.
-    for preferred in others:
-        if "aurora" in preferred.lower():
-            return preferred, True
-    return others[0], True
+    if (len({n.casefold() for n in names}) != len(names) or stub_name not in names
+            or current_default not in names or [n for n, star in volumes if star] != [current_default]):
+        raise Stop("ambiguous or inconsistent startup volume list. Nothing was changed.")
+    if requested is not None:
+        if requested.casefold() == stub_name.casefold() or requested not in names:
+            raise Stop("choose a listed fallback other than the startup volume being upgraded.")
+        if current_default != stub_name and requested != current_default:
+            raise Stop("the requested fallback differs from the startup volume that will remain default.")
+    choices = [n for n in names if n != stub_name]
+    if not choices:
+        raise Stop(f'"{stub_name}" is the only startup volume on this Mac. Nothing was changed.')
+    if requested is not None:
+        choices = [requested]
+    elif current_default != stub_name:
+        choices = [current_default]
+    else:
+        choices.sort(key=lambda n: "aurora" not in n.lower())
+    for name in choices:
+        if name in eligible:
+            return name, current_default == stub_name
+    raise Stop("no eligible fallback with a distinct volume group and matching boot and recovery "
+               "LocalPolicy files. Nothing was changed.")
 
 
 class Upgrade:
@@ -353,20 +400,36 @@ class Upgrade:
         self.group = chosen("apfs-preboot-uuid").upper()
         self.old = chosen("os-fw-version")
         self.system = chosen("system-fw-version")
-        isc = [d for d, t in partitions() if t == ISC_TYPE]
+        devices = list(partitions())
+        isc = [d for d, t in devices if t == ISC_TYPE]
         if len(isc) != 1:
             raise Stop("cannot find this Mac's iSCPreboot partition")
         self.isc = isc[0]
         self.stub = self.container = self.name = None
-        for dev, kind in partitions():
+        self.apfs_devices = []
+        self.fallback_stubs = set()
+        for dev, kind in devices:
             if kind != APFS_TYPE:
                 continue
-            r = subprocess.run([self.tool, "inspect", "--device", dev, "--isc", self.isc],
-                               capture_output=True, text=True)
-            if f"volume group {self.group}" in r.stdout:
+            self.apfs_devices.append(dev)
+            try:
+                r = subprocess.run([self.tool, "inspect", "--device", dev, "--isc", self.isc],
+                                   capture_output=True, text=True)
+            except OSError as e:
+                raise Stop(f"cannot run {self.tool} inspect: {e}") from e
+            groups = re.findall(r"^volume group ([0-9a-fA-F-]+)$", r.stdout, re.MULTILINE)
+            groups = [group.upper() for group in groups]
+            if self.group in groups:
+                if r.returncode:
+                    detail = r.stderr.strip() or f"exit status {r.returncode}"
+                    raise Stop(f"could not inspect the booted stub on {dev}: {detail}")
+                if len(groups) != 1:
+                    raise Stop(f"ambiguous volume group report for {dev}")
                 if self.stub:
                     raise Stop("two startup volumes have the group Linux was started from")
                 self.stub, self.state = dev, r.stdout
+            elif len(groups) == 1 and not r.returncode and usable_stub_policy(r.stdout):
+                self.fallback_stubs.add((dev, groups[0]))
         if not self.stub:
             raise Stop("cannot find the startup volume Linux was started from")
         for line in self.state.splitlines():
@@ -424,6 +487,34 @@ class Upgrade:
         except (OSError, subprocess.CalledProcessError) as e:
             raise Stop(f"cannot list startup volumes via {self.bless}: {e}")
 
+    def eligible_fallbacks(self):
+        # The list from aurora-bless includes unfinished installations. Consult
+        # the volume groups and iSCPreboot before a backup, grow or default switch.
+        systems, aliases, candidates, seen = {}, {}, set(), set()
+        try:
+            for dev in self.apfs_devices:
+                for name, group, system, sealed in grouped_volumes(out(self.apfuse, "info", dev)):
+                    aliases.setdefault(name.casefold(), set()).add(group)
+                    if system:
+                        if group in seen:
+                            raise Stop("multiple System volumes share a volume group. Nothing was changed.")
+                        seen.add(group)
+                        systems.setdefault(name, []).append(group)
+                        if sealed or (dev, group) in self.fallback_stubs:
+                            candidates.add(group)
+            slots = re.findall(r"^volume slot ([0-9]+): iSCPreboot$", out(self.apfuse, "info", self.isc),
+                               re.MULTILINE)
+            if len(slots) != 1:
+                raise Stop("cannot identify the iSCPreboot volume for fallback checks.")
+            listing = out(self.apfuse, "walk", "--no-content", "--no-xattrs", f"--volume={slots[0]}", self.isc)
+        except (OSError, ValueError, subprocess.CalledProcessError) as e:
+            raise Stop(f"cannot verify fallback startup volumes via {self.apfuse}: {e}")
+        if systems.get(self.name) != [self.group] or aliases[self.name.casefold()] != {self.group}:
+            raise Stop("cannot identify the booted stub uniquely by name and group. Nothing was changed.")
+        allowed = (policy_groups(listing) & candidates) - {self.group}
+        return {name for name, groups in systems.items()
+                if len(groups) == 1 and groups[0] in allowed and aliases[name.casefold()] == set(groups)}
+
     def set_default_volume(self, name):
         r = subprocess.run([self.bless, "--set-boot", name, "-y"])
         if r.returncode != 0:
@@ -446,15 +537,17 @@ class Upgrade:
                        "Update macOS on this Mac first. Nothing was changed.")
         if number(self.old) >= number(TARGET):
             raise Stop(f"already on macOS {self.old} firmware: nothing to upgrade")
-        if "no update in progress" not in self.state:
-            raise Stop("an upgrade is already staged; use --cancel to undo it")
+        if not re.search(r"^journal .+: no update in progress$", self.state, re.MULTILINE):
+            if re.search(r"^journal .+:\n(?:  [^\n]+\n)*?  firmware-[^ ]+ on ", self.state, re.MULTILINE):
+                raise Stop("a firmware update is in progress. Use --cancel only before Recovery starts.")
+            raise Stop("inspection did not confirm an empty update journal. Check aurora-stub inspect first.")
         check_stage1_alignment(self.state, TARGET)
         self.check_space()
         if not self.stage_only:
             self.default = self.get_default_volume()
             volumes = self.list_volumes()
             self.fallback, self.switch_default = select_fallback(
-                self.name, self.default, volumes, self.requested_fallback
+                self.name, self.default, volumes, self.requested_fallback, eligible=self.eligible_fallbacks()
             )
             mode = "temporary default during Recovery" if self.switch_default else "already default"
             print(f'Fallback volume  "{self.fallback}" ({mode})')
@@ -462,7 +555,7 @@ class Upgrade:
     def check_space(self):
         total_mb, free_mb = parse_container_space(self.state)
         if total_mb is None or free_mb is None:
-            return
+            raise Stop("inspection did not report the container size and free space. Nothing was changed.")
         print(f"Container space  {total_mb} MB total, {free_mb} MB free (need >= {MIN_FREE_MB} MB free)")
         if free_mb >= MIN_FREE_MB:
             self.grow_plan = None

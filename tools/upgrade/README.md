@@ -37,6 +37,12 @@ sudo aurora-upgrade --cancel                 # restore old policy, startup volum
    `LocalPolicy` (`bless --mount "/Volumes/<stub>" --setBoot` or Startup Disk)
    before expecting paired `27.2` 1TR.
 
+## Reading the preflight
+
+If inspection fails for the booted group, resolve the reported helper error before retrying. A partial inspection does not establish that an upgrade is in progress. The enrolled Stage 1 and the installer’s pending `boot.bin` are checked separately.
+
+The normal upgrade requires `apfuse` for read-only fallback checks, including when you specify `--fallback`. The tool matches startup names to APFS volume groups and looks for a pair of boot and recovery policy files from the same generation in iSCPreboot. A sibling stub also needs a successful inspection that links the active boot directory and enrolled object to its policy. Ambiguous names, missing policies and pending installations can prevent selection. These checks cannot prove that a fallback boots. Keep a tested recovery path available.
+
 ## Tests
 
 ```sh

@@ -28,6 +28,11 @@ import re
 import subprocess
 import sys
 
+_TOOLS_UPGRADE_DIR = os.path.dirname(os.path.abspath(__file__))
+if _TOOLS_UPGRADE_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_UPGRADE_DIR)
+import aurora_owner
+
 TARGET = "27.2"
 MIN_FREE_MB = 2048
 GROW_TARGET_MB = 8192
@@ -349,6 +354,8 @@ class Upgrade:
         self.stage_only = a.stage_only
         self.grow_stub_opt = a.grow_stub
         self.grow_target_mb = a.grow_target_mb
+        self.requested_owner = getattr(a, "owner", None)
+        self.esp_dir = getattr(a, "esp_dir", "/boot/efi/aurora")
         self.grow_plan = None
         self.group = chosen("apfs-preboot-uuid").upper()
         self.old = chosen("os-fw-version")
@@ -758,6 +765,66 @@ class Upgrade:
         self.remove_state()
         return 0
 
+    def discover_owners(self, require_local_policy=False):
+        """Discover verified machine-owner accounts read-only via apfuse (never touches secrets)."""
+        apfs_devs = [dev for dev, kind in partitions() if kind == APFS_TYPE]
+        try:
+            return aurora_owner.discover_volume_group_owners(
+                self.stub,
+                self.group,
+                isc_device=self.isc,
+                other_apfs_devices=apfs_devs,
+                apfuse=self.apfuse,
+                require_local_policy=require_local_policy,
+            )
+        except aurora_owner.OwnerError as e:
+            raise Stop(str(e))
+
+    def show_owners(self):
+        result = self.discover_owners()
+        print(f'Startup volume   "{self.name}" ({self.stub}), volume group {result.volume_group}')
+        lp_state = (
+            "present" if result.local_policy_present
+            else ("retired" if result.local_policy_retired else "absent")
+        )
+        print(f"LocalPolicy      {lp_state}")
+        for owner in result.owners:
+            extra = f" ({owner.real_name})" if owner.real_name else ""
+            print(f"Verified owner   {owner.username}{extra} [{owner.uuid}]")
+        if self.requested_owner is not None:
+            try:
+                chosen_owner = aurora_owner.choose_owner(
+                    result, requested_username=self.requested_owner, interactive=False,
+                )
+            except aurora_owner.OwnerError as e:
+                raise Stop(str(e))
+            print(f"Confirmed owner  {chosen_owner.username}")
+        return 0
+
+    def stage_owner_job(self, *, stage1_object, stage1_sha256, bputil_flags=None, compress=False):
+        """Confirm a real volume-group owner read-only and stage ONLY the username on the ESP."""
+        result = self.discover_owners()
+        try:
+            owner = aurora_owner.choose_owner(
+                result,
+                requested_username=self.requested_owner,
+                interactive=sys.stdin.isatty(),
+            )
+            dest = aurora_owner.write_stage1_job(
+                self.esp_dir,
+                volume_group=result.volume_group,
+                volume_name=self.name,
+                owner=owner,
+                stage1_object=stage1_object,
+                stage1_sha256=stage1_sha256,
+                bputil_flags=bputil_flags,
+                compress=compress,
+            )
+        except aurora_owner.OwnerError as e:
+            raise Stop(str(e))
+        print(f"Staged ESP job   {dest} (owner {owner.username}; username only, no secret)")
+        return dest
+
     def dry_run(self):
         self.check()
         if self.grow_plan:
@@ -786,8 +853,11 @@ def main(argv=None):
                    help=f"target container size in MB when using --grow-stub (default: {GROW_TARGET_MB})")
     p.add_argument("--stage-only", action="store_true",
                    help="stage the new firmware without switching default or retiring the old policy")
+    p.add_argument("--owner", help="macOS machine-owner short name to verify for Recovery authorization")
+    p.add_argument("--esp-dir", default="/boot/efi/aurora",
+                   help="ESP directory for username-only Stage 1 job staging (default: /boot/efi/aurora)")
     g = p.add_mutually_exclusive_group()
-    for f in ("check", "cancel"):
+    for f in ("check", "cancel", "owners"):
         g.add_argument(f"--{f}", action="store_true")
     a = p.parse_args(argv)
     if os.geteuid():
@@ -795,6 +865,8 @@ def main(argv=None):
     if a.grow_target_mb < 4096:
         raise Stop("--grow-target-mb must be at least 4096 MB")
     u = Upgrade(a)
+    if a.owners:
+        return u.show_owners()
     if a.check:
         return u.dry_run()
     if a.cancel:

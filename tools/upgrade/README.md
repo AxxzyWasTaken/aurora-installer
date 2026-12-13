@@ -8,10 +8,36 @@ and one Recovery visit.
 
 ```sh
 sudo aurora-upgrade --check                  # read-only preflight and plan
+sudo aurora-upgrade --owners                 # read-only machine-owner discovery for this volume group
 sudo aurora-upgrade                          # interactive breaking-change confirm, backup, stage, prepare Recovery
 sudo aurora-upgrade --grow-stub              # also grow (or relocate+grow) a cramped stub in place before staging
 sudo aurora-upgrade --cancel                 # restore old policy, startup volume, and firmware before Recovery
 ```
+
+## Owner discovery and Recovery authorization
+
+Linux never collects, stores, or transmits any macOS password:
+
+1. `aurora_owner.py` (and `aurora-upgrade --owners`) reads the volume group's
+   `LocalPolicy` presence in `iSCPreboot` and non-secret owner records in the
+   unencrypted `Preboot` volumes (`AdminUserRecoveryInfo.plist` and
+   `CryptoUserInfo.plist`, plus unencrypted `Data` Open Directory `name` /
+   `generateduid` records when present) read-only via `apfuse`. It works
+   identically whether FileVault is on or off and ignores authentication
+   secrets.
+2. When staging a Stage 1 job on the ESP (`stage1-job.json`), only the verified
+   owner short name, owner UUID, volume group UUID, and Stage 1 digest are
+   written — never any password or credential.
+3. In One True recoveryOS (1TR), `aurora-stage1-enrol.sh` verifies the target
+   volume group and displays one plain no-echo prompt:
+   `Password for <owner> to authorise the Aurora update: `.
+   It passes the password strictly in memory over an anonymous pipe into
+   `aurora-auth-pty.sh` for Apple's `bputil` and `kmutil`, retries on wrong
+   password, and aborts cleanly without writing the password to files, logs,
+   environment variables, command-line arguments, or NVRAM.
+4. Lab auto-fill (`--cred`) is refused by default and available only behind the
+   explicit `--lab-autofill` CLI flag with a root-owned mode `600` credential
+   file.
 
 ## How it works
 

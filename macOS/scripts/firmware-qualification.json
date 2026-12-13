@@ -64,6 +64,13 @@
             "fedora"
           ],
           "evidence": "https://github.com/aurora-silicon/linux/commit/5c54ae5ad2231652c146d6d45f2e52a2fef6b952"
+        },
+        "j813": {
+          "kernel": "linux-image-7.3.0-10-aurora (84734bd09c79)",
+          "distributions": [
+            "debian"
+          ],
+          "evidence": "https://github.com/aurora-silicon/linux/commit/84734bd09c79f298a478c7483a1ba611621d6964"
         }
       },
       "experimental_boards": {
@@ -114,16 +121,6 @@
             "device_class": "j704ap",
             "chip_id": "0x8142",
             "board_id": "0x22"
-          },
-          "qualification": "not_hardware_qualified"
-        },
-        "j813": {
-          "device_tree": "arch/arm64/boot/dts/apple/t8142-j813.dts",
-          "evidence": "https://github.com/aurora-silicon/linux/blob/9125b31475836ce0a6634df45b539c6d604f36a5/arch/arm64/boot/dts/apple/t8142-j813.dts",
-          "manifest_identity": {
-            "device_class": "j813ap",
-            "chip_id": "0x8142",
-            "board_id": "0x24"
           },
           "qualification": "not_hardware_qualified"
         },

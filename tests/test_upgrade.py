@@ -234,6 +234,7 @@ class PureHelperTests(unittest.TestCase):
         # Case 1: adjacent free space immediately after p7
         adj = {
             "partitiontable": {
+                "label": "gpt", "unit": "sectors",
                 "device": "/dev/nvme0n1",
                 "sectorsize": 4096,
                 "firstlba": 6,
@@ -253,6 +254,7 @@ class PureHelperTests(unittest.TestCase):
         # Case 2: p7 boxed between p6 and p8, 8 GiB free extent after p10 (Neo J700 layout)
         boxed = {
             "partitiontable": {
+                "label": "gpt", "unit": "sectors",
                 "device": "/dev/nvme0n1",
                 "sectorsize": 4096,
                 "firstlba": 6,
@@ -278,6 +280,7 @@ class PureHelperTests(unittest.TestCase):
         # Case 3: no 8 GiB free extent anywhere on disk
         tight = {
             "partitiontable": {
+                "label": "gpt", "unit": "sectors",
                 "device": "/dev/nvme0n1",
                 "sectorsize": 4096,
                 "firstlba": 6,
@@ -537,39 +540,112 @@ class FlowTests(unittest.TestCase):
             self.assertEqual(env.default_vol, "Aurora Linux")
             self.assertFalse(any("--set-boot" in c for c in env.bless_calls))
 
+    def cramped_stub(self, tmp):
+        env = FakeEnv(
+            tmp,
+            inspect_text=sample_inspect(container_mb=2384, free_mb=162),
+        )
+        disk_img = Path(tmp) / "nvme0n1.img"
+        disk_img.write_bytes(b"\0" * (16 << 20))
+        env.parent_disk = str(disk_img)
+        stub_node = str(env.stub_img)
+        env.sfdisk_json = {
+            "partitiontable": {
+                "label": "gpt", "unit": "sectors",
+                "device": str(disk_img),
+                "sectorsize": 4096,
+                "firstlba": 6,
+                "lastlba": 2_000_000,
+                "partitions": [
+                    {"node": stub_node, "start": 10, "size": 1},
+                    {"node": f"{disk_img}p8", "start": 11, "size": 245},
+                ],
+            }
+        }
+        env.sfdisk_dump = (
+            f"label: gpt\n"
+            f"device: {disk_img}\n"
+            f"{stub_node} : start=          10, size=           1, type=7C3457EF-0000-11AA-AA11-00306543ECAC, uuid=AA65F64B-C3C4-4496-82A1-381CEBC71DF5\n"
+            f"{disk_img}p8 : start=          11, size=         245, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B\n"
+        )
+        env.post_grow_inspect_text = sample_inspect(container_mb=4096, free_mb=3500)
+
+        return env, disk_img, stub_node
+
+    def test_rejects_unknown_or_overlapping_partition_geometry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env, _, _ = self.cramped_stub(tmp)
+            for field, value in (("sectorsize", None), ("unit", "bytes"), ("label", "dos"),
+                                 ("device", "/dev/other"), ("firstlba", 11), ("lastlba", 254)):
+                with self.subTest(field=field), mock.patch.dict(env.sfdisk_json["partitiontable"], {field: value}):
+                    with self.assertRaises(UG.Stop):
+                        self._run(env, ["--grow-stub"])
+            part = env.sfdisk_json["partitiontable"]["partitions"][1]
+            for field, value in (("start", 10), ("size", 0), ("node", str(env.stub_img))):
+                with self.subTest(field=field), mock.patch.dict(part, {field: value}):
+                    with self.assertRaises(UG.Stop):
+                        self._run(env, ["--grow-stub"])
+            self.assertFalse(env.backup_dir.exists())
+            self.assertEqual(env.events, [])
+
+    def test_growth_requires_unallocated_sectors_or_larger_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env, _, _ = self.cramped_stub(tmp)
+            pt = env.sfdisk_json["partitiontable"]
+            pt["lastlba"] = 255
+            with self.assertRaisesRegex(UG.Stop, "immediately after.*aligned 8192 MiB.*filesystem"):
+                self._run(env, ["--check", "--grow-stub"])
+            pt["lastlba"] = 3_000_000
+            pt["partitions"].pop()
+            pt["partitions"][0]["size"] = 2_097_152
+            with self.assertRaisesRegex(UG.Stop, "already spans.*larger --grow-target-mb"):
+                self._run(env, ["--check", "--grow-stub"])
+            self.assertEqual(env.events, [])
+
+    def test_layout_drift_before_and_after_copy_stops_gpt_write(self):
+        for change_at in (2, 3):
+            with self.subTest(change_at=change_at), tempfile.TemporaryDirectory() as tmp:
+                env, disk, _ = self.cramped_stub(tmp)
+                original = env.fake_out
+                reads = 0
+
+                def changed(*args):
+                    nonlocal reads
+                    if args[:2] == ("sfdisk", "--json"):
+                        reads += 1
+                        if reads == change_at:
+                            env.sfdisk_json["partitiontable"]["partitions"][1]["size"] += 1
+                    return original(*args)
+
+                env.fake_out = changed
+                with self.assertRaisesRegex(UG.Stop, "GPT layout changed"):
+                    self._run(env, ["--grow-stub", "--grow-target-mb", "4096"])
+                with disk.open("rb") as f:
+                    f.seek(256 * 4096)
+                    self.assertEqual(f.read(4096), bytes(4096) if change_at == 2 else env.stub_img.read_bytes())
+                self.assertEqual(env.sfdisk_writes, [])
+                self.assertEqual(env.apfuse_calls, [])
+
+    def test_mismatched_dump_or_partition_size_stops_before_copy(self):
+        for bad_dump in (True, False):
+            with self.subTest(bad_dump=bad_dump), tempfile.TemporaryDirectory() as tmp:
+                env, disk, _ = self.cramped_stub(tmp)
+                if bad_dump:
+                    env.sfdisk_dump = env.sfdisk_dump.replace(" 10,", " 12,")
+                else:
+                    env.stub_img.write_bytes(b"S" * 8192)
+                with self.assertRaisesRegex(UG.Stop, "planned geometry|size differs"):
+                    self._run(env, ["--grow-stub", "--grow-target-mb", "4096"])
+                self.assertEqual(disk.read_bytes(), bytes(16 << 20))
+                self.assertEqual(env.sfdisk_writes, [])
+
     def test_cramped_stub_refuses_without_grow_flag_and_relocates_with_grow_flag(self):
         with tempfile.TemporaryDirectory() as tmp:
-            env = FakeEnv(
-                tmp,
-                inspect_text=sample_inspect(container_mb=2384, free_mb=162),
-            )
-            disk_img = Path(tmp) / "nvme0n1.img"
-            disk_img.write_bytes(b"\0" * (16 << 20))
-            env.parent_disk = str(disk_img)
-            stub_node = str(env.stub_img)
-            env.sfdisk_json = {
-                "partitiontable": {
-                    "device": str(disk_img),
-                    "sectorsize": 4096,
-                    "firstlba": 6,
-                    "lastlba": 2_000_000,
-                    "partitions": [
-                        {"node": stub_node, "start": 10, "size": 1},
-                        {"node": f"{disk_img}p8", "start": 11, "size": 245},
-                    ],
-                }
-            }
-            env.sfdisk_dump = (
-                f"label: gpt\n"
-                f"device: {disk_img}\n"
-                f"{stub_node} : start=          10, size=           1, type=7C3457EF-0000-11AA-AA11-00306543ECAC, uuid=AA65F64B-C3C4-4496-82A1-381CEBC71DF5\n"
-                f"{disk_img}p8 : start=          11, size=         245, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B\n"
-            )
-            env.post_grow_inspect_text = sample_inspect(container_mb=4096, free_mb=3500)
+            env, disk_img, stub_node = self.cramped_stub(tmp)
 
             # Without --grow-stub: refuses cleanly and explains how to grow in place
             with self.assertRaises(UG.Stop) as ctx:
-                self._run(env, ["--check"])
+                self._run(env, ["--check", "--grow-target-mb", "4096"])
             self.assertIn("--grow-stub", str(ctx.exception))
             self.assertIn("only 162 MB free", str(ctx.exception))
 

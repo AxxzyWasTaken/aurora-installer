@@ -617,7 +617,13 @@ class V2Planner(unittest.TestCase):
         plan, v2, states = self.walk()
         self.assertTrue(wd.move_gate(self.gpt(states[0][0]), self.chosen))
         self.assertTrue(wd.move_gate(self.gpt(states[1][0]), self.chosen))
-        self.assertFalse(wd.move_gate(self.gpt(states[2][0]), self.chosen))
+        # All three moved, the space now before the root: an encrypted root
+        # is moved by `move` as well.
+        self.assertTrue(wd.move_gate(self.gpt(states[2][0]), self.chosen))
+        moved = dict(states[2][0])
+        moved["root"] = (states[2][0]["boot"][0] + states[2][0]["boot"][1],
+                         sum(states[2][0]["root"]) - sum(states[2][0]["boot"]))
+        self.assertFalse(wd.move_gate(self.gpt(moved), self.chosen))
         with_macos = dict(self.rows, macos=(513, 6144))
         self.assertFalse(wd.move_gate(self.gpt(with_macos), self.chosen))
 
@@ -745,6 +751,28 @@ class RawGpt(unittest.TestCase):
         self.assertEqual(wd.entry_info(a)["attrs"], ATTRS["root"])
         self.assertEqual(wd.entry_info(a)["first"] * 512, macos["start"])
         self.check_only(before, after, {root["uuid"], wd.norm(uid)})
+
+    def test_move_and_extend_keeps_the_entry_and_its_end(self):
+        """An encrypted root's entry: new first LBA, old last LBA, nothing
+        else, in one table write."""
+        self.make(512)
+        root, macos = self.by["root"], self.by["macos"]
+        self.edit_raw(512, [("delete", macos["uuid"])])
+        gpt = wd.read_gpt(self.img)
+        before = wd.gpt_raw_entries(self.img, 512)
+        end = root["start"] + root["size"]
+        gpt = wd.gpt_edit(self.img, gpt, [("move", root["uuid"], macos["start"]),
+                                          ("extend", root["uuid"], end)])
+        moved = next(p for p in gpt["parts"] if p["uuid"] == root["uuid"])
+        self.assertEqual((moved["start"], moved["start"] + moved["size"]), (macos["start"], end))
+        after = wd.gpt_raw_entries(self.img, 512)
+        self.check_only(before, after, {root["uuid"]})
+        b = bytes.fromhex(before[root["uuid"]]["primary"][1])
+        a = bytes.fromhex(after[root["uuid"]]["primary"][1])
+        self.assertEqual(after[root["uuid"]]["primary"][0], before[root["uuid"]]["primary"][0])
+        self.assertEqual(a[:32] + a[40:], b[:32] + b[40:])  # all but the first LBA
+        with self.assertRaisesRegex(wd.Refusal, "sector boundary"):
+            wd.gpt_edit(self.img, gpt, [("extend", root["uuid"], macos["start"])])
 
     def test_torn_primary_falls_back_to_backup(self):
         self.make(512)
@@ -936,6 +964,82 @@ class SmallChecks(unittest.TestCase):
                 rc = wd.main(argv)
             self.assertEqual(rc, 2)
             self.assertIn("temporarily disabled: see issue #423", err.getvalue())
+
+
+class EncryptedRoot(unittest.TestCase):
+    """An encrypted (dm-crypt) root: what is read of the mapping and what
+    of the partition has to be copied. The move itself is in image-test.sh."""
+
+    CRYPT = {"node": "/dev/dm-0", "name": "root", "part": "/dev/vda6", "offset": 16 * MIB,
+             "length": 100 * 1024 * MIB}
+
+    def test_crypt_table(self):
+        line = "0 419397632 crypt aes-xts-plain64 :64:logon:cryptsetup:x-d0 0 259:6 32768 " \
+            "1 allow_discards\n"
+        self.assertEqual(wd.parse_crypt_table(line), (32768 * 512, 419397632 * 512))
+        for bad in ("",
+                    "0 100 linear 259:6 0\n",
+                    "0 100 crypt aes-xts-plain64 0 0 259:6\n",                 # too short
+                    "8 100 crypt aes-xts-plain64 0 0 259:6 32768\n",           # not from 0
+                    "0 100 crypt aes-xts-plain64 0 8 259:6 32768\n",           # iv offset
+                    "0 100 crypt aes-xts-plain64 0 x 259:6 32768\n",
+                    line + "419397632 8 crypt aes-xts-plain64 0 0 259:6 9\n"):  # two segments
+            with self.subTest(table=bad), self.assertRaises(wd.Refusal):
+                wd.parse_crypt_table(bad)
+
+    def test_what_is_copied(self):
+        c, part = self.CRYPT, 16 * MIB + 100 * 1024 * MIB
+        # The LUKS header and the file system, never more than the partition.
+        self.assertEqual(wd.crypt_need(c, 40 * 1024 * MIB, part), 16 * MIB + 40 * 1024 * MIB)
+        self.assertEqual(wd.crypt_need(c, 40 * 1024 * MIB + 1, part),
+                         16 * MIB + 40 * 1024 * MIB + 4096)
+        self.assertEqual(wd.crypt_need(c, 100 * 1024 * MIB, part), part)
+        # The file system a hole can take is what crypt_need then fits into
+        # it, also when the hole isn't a whole number of MiB.
+        for hole in (50 * 1024 * MIB, 50 * 1024 * MIB + 4096, 16 * MIB + 5, 3 * MIB):
+            room = wd.crypt_fs_room(c, hole)
+            self.assertEqual(room % MIB, 0)
+            if room:
+                self.assertLessEqual(wd.crypt_need(c, room, part), hole)
+            else:
+                self.assertLess(hole, 17 * MIB)
+
+    def with_tools(self, kind, show):
+        saved = {k: getattr(wd, k) for k in ("run", "crypt_mapping")}
+        wd.run = lambda argv, input=None, check=True: {
+            "findmnt": "btrfs\n", "btrfs": show, "lsblk": kind}[argv[0]]
+        wd.crypt_mapping = lambda node: dict(self.CRYPT, node=node)
+        self.addCleanup(lambda: [setattr(wd, k, v) for k, v in saved.items()])
+
+    def test_encrypted_root_counts_as_its_partition_only_when_asked(self):
+        self.with_tools("crypt\n", "\tdevid 1 size 10 used 5 path /dev/null\n")
+        crypt = wd.root_crypt("/")
+        self.assertEqual(crypt["node"], "/dev/null")
+        # Without it (the claim that adds a plain partition) it still refuses.
+        with self.assertRaisesRegex(wd.Refusal, "unencrypted"):
+            wd.root_devices("/")
+        wd.run = lambda argv, input=None, check=True: {
+            "findmnt": "btrfs\n", "btrfs": "\tdevid 1 size 10 used 5 path /dev/null\n",
+            "lsblk": "part\n" if argv[-1] == "/dev/zero" else "crypt\n"}[argv[0]]
+        self.assertEqual(wd.root_devices("/", None, dict(crypt, part="/dev/zero")), ["/dev/zero"])
+
+    def test_plain_or_two_device_root_is_not_encrypted(self):
+        self.with_tools("part\n", "\tdevid 1 size 10 used 5 path /dev/null\n")
+        self.assertIsNone(wd.root_crypt("/"))
+        self.with_tools("crypt\n", "\tdevid 1 size 10 used 5 path /dev/null\n"
+                                   "\tdevid 2 size 10 used 5 path /dev/zero\n")
+        self.assertIsNone(wd.root_crypt("/"))
+
+    def test_plan_names_the_encrypted_copy(self):
+        plan = {"moves": {}, "root": {"uuid": "U", "start": 900, "end": 1000},
+                "newRoot": {"start": 100, "size": 800}}
+        saved = wd.MOVED
+        wd.MOVED = ()
+        try:
+            self.assertIn("copied as it is to byte 100", wd.plan_lines(plan, self.CRYPT)[-1])
+            self.assertNotIn("copied as it is", wd.plan_lines(plan)[-1])
+        finally:
+            wd.MOVED = saved
 
 
 if __name__ == "__main__":

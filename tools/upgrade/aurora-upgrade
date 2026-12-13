@@ -24,10 +24,12 @@ import argparse
 import hashlib
 import json
 import os
+import plistlib
 import re
 import subprocess
 import sys
 import uuid
+from xml.parsers.expat import ExpatError
 
 TARGET = "27.2"
 MIN_FREE_MB = 2048
@@ -342,6 +344,49 @@ def grouped_volumes(info):
                    bool(re.search(r"^  sealed +true$", section, re.MULTILINE)))
 
 
+def check_recovery_app(apfuse, dev, report):
+    """Check the bundle files that older inspect tools omit from the app status."""
+    slots = re.findall(r'^  System +slot (\d+) "', report, re.MULTILINE)
+    apps = re.findall(r"^  app: +(Finish Installation\.app|Aurora Installer\.app) \(present\)$",
+                      report, re.MULTILINE)
+    if len(slots) != 1 or len(apps) != 1:
+        raise Stop(f"cannot identify the Recovery app and System volume on {dev}. Nothing was changed.")
+    volume = f"--volume={slots[0]}"
+    root = f"/{apps[0]}/Contents"
+    try:
+        listing = out(apfuse, "walk", "--no-content", "--no-xattrs", volume, dev)
+        files = {}
+        for row in listing.splitlines():
+            fields = row.split("\t")
+            if len(fields) >= 7 and fields[0].startswith(root + "/") and fields[1] == "f":
+                files[fields[0]] = (int(fields[2], 8), int(fields[6]))
+
+        def require(name, executable=False):
+            mode, size = files.get(f"{root}/{name}", (0, 0))
+            if size <= 0 or (executable and not mode & 0o111):
+                raise Stop(f"incomplete Recovery app on {dev}. Check {apps[0]}/Contents/{name} "
+                           "before using Startup Options. Nothing was changed.")
+            return size
+
+        size = require("Info.plist")
+        if size > 1 << 20:
+            raise Stop(f"unexpected Recovery Info.plist size on {dev}. Nothing was changed.")
+        blob = subprocess.run([apfuse, "cat", volume, f"{root}/Info.plist", dev],
+                              check=True, capture_output=True).stdout
+        if len(blob) != size:
+            raise Stop(f"incomplete Recovery Info.plist read on {dev}. Nothing was changed.")
+        info = plistlib.loads(blob)
+        launcher = info.get("CFBundleExecutable") if isinstance(info, dict) else None
+        if (not isinstance(launcher, str) or not launcher or launcher in (".", "..")
+                or "/" in launcher or not launcher.isprintable()):
+            raise Stop(f"invalid Recovery app executable name on {dev}. Nothing was changed.")
+        require(f"MacOS/{launcher}", executable=True)
+        require("Resources/step2.sh")
+        require("Resources/boot.bin")
+    except (OSError, ValueError, subprocess.CalledProcessError, plistlib.InvalidFileException, ExpatError) as e:
+        raise Stop(f"cannot verify the Recovery app on {dev}: {e}") from e
+
+
 def usable_stub_policy(report):
     """Require the main policy of a sibling stub to name its active boot and enrolled object."""
     boot = re.search(r"^  boot policy [^\n]+\n(.*?)^  recovery policy ", report,
@@ -408,6 +453,7 @@ class Upgrade:
         self.stub = self.container = self.name = None
         self.apfs_devices = []
         self.fallback_stubs = set()
+        self.armed_siblings = {}
         for dev, kind in devices:
             if kind != APFS_TYPE:
                 continue
@@ -428,6 +474,9 @@ class Upgrade:
                 if self.stub:
                     raise Stop("two startup volumes have the group Linux was started from")
                 self.stub, self.state = dev, r.stdout
+            elif groups and re.search(r"^(?:state: (?:incomplete: )?armed\b|  recovery marker: +\.IAPhysicalMedia \(armed\))",
+                                      r.stdout, re.MULTILINE):
+                self.armed_siblings[dev] = r
             elif len(groups) == 1 and not r.returncode and usable_stub_policy(r.stdout):
                 self.fallback_stubs.add((dev, groups[0]))
         if not self.stub:
@@ -542,6 +591,13 @@ class Upgrade:
                 raise Stop("a firmware update is in progress. Use --cancel only before Recovery starts.")
             raise Stop("inspection did not confirm an empty update journal. Check aurora-stub inspect first.")
         check_stage1_alignment(self.state, TARGET)
+        check_recovery_app(self.apfuse, self.stub, self.state)
+        for dev, report in self.armed_siblings.items():
+            if "state: incomplete: armed with an invalid recovery app" in report.stdout.splitlines():
+                raise Stop(f"incomplete Recovery app on {dev}. Check aurora-stub inspect before retrying.")
+            if report.returncode:
+                raise Stop(f"cannot inspect the armed Recovery app on {dev}. Nothing was changed.")
+            check_recovery_app(self.apfuse, dev, report.stdout)
         self.check_space()
         if not self.stage_only:
             self.default = self.get_default_volume()

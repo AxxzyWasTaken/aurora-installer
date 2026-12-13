@@ -41,7 +41,9 @@ sudo aurora-upgrade --cancel                 # restore old policy, startup volum
 
 If inspection fails for the booted group, resolve the reported helper error before retrying. A partial inspection does not establish that an upgrade is in progress. The enrolled Stage 1 and the installer’s pending `boot.bin` are checked separately.
 
-The normal upgrade requires `apfuse` for read-only fallback checks, including when you specify `--fallback`. The tool matches startup names to APFS volume groups and looks for a pair of boot and recovery policy files from the same generation in iSCPreboot. A sibling stub also needs a successful inspection that links the active boot directory and enrolled object to its policy. Ambiguous names, missing policies and pending installations can prevent selection. These checks cannot prove that a fallback boots. Keep a tested recovery path available.
+The preflight uses `apfuse` to check the Recovery app on the target and on other armed stubs, including with `--stage-only`. It reads the executable name from the app’s Info.plist and checks the launcher, step2.sh and boot.bin. An incomplete app can prevent Finish Installation from running even when the directory exists. If a check fails, inspect the named volume before retrying. Cancellation remains available independently.
+
+The normal upgrade also checks fallback volumes, including when you specify `--fallback`. The tool matches startup names to APFS volume groups and looks for a pair of boot and recovery policy files from the same generation in iSCPreboot. A sibling stub also needs a successful inspection that links the active boot directory and enrolled object to its policy. Ambiguous names, missing policies and pending installations can prevent selection. These checks cannot prove that a fallback boots. Keep a tested recovery path available.
 
 ## Tests
 

@@ -746,6 +746,8 @@ class RecoveryEnrolSecurityTests(unittest.TestCase):
             self.assertTrue(final_echo, "ECHO must be restored after password read")
             self.assertEqual((h["audit"] / "bputil.count").read_text(), "1")
             self.assertEqual((h["audit"] / "kmutil.count").read_text(), "1")
+            km_rec = json.loads((h["audit"] / "kmutil-1.json").read_text())
+            self.assertIn("--compress", km_rec["argv"], "compress: true from ESP job must pass --compress to kmutil")
             self.assertTrue((h["audit"] / "bless.json").exists())
             self._assert_zero_password_leak(tmp, secret, tty_out, out, err)
 
@@ -937,6 +939,71 @@ class RecoveryEnrolSecurityTests(unittest.TestCase):
             )
             self.assertNotEqual(r2.returncode, 0)
             self.assertIn("invalid --bputil", r2.stderr)
+
+            # NIL UUID refused even when diskutil outputs it
+            r_nil = subprocess.run(
+                [
+                    "sh", str(ENROL_SCRIPT),
+                    "--owner", "alice",
+                    "--group", "00000000-0000-0000-0000-000000000000",
+                    "--volume", str(h["vol"]),
+                    "--object", str(h["stage1"]),
+                    "--dry-run",
+                ],
+                env=h["env"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(r_nil.returncode, 0)
+            self.assertIn("invalid volume group UUID", r_nil.stderr)
+
+            # POSIX-strict sed (--posix, matching macOS BSD sed) must still parse
+            # compress:true and refuse secret/auth keys in pretty-printed JSON.
+            posix_bin = tmp / "posix-bin"
+            posix_bin.mkdir()
+            sed_wrap = posix_bin / "sed"
+            sed_wrap.write_text("#!/bin/sh\nexec /usr/bin/sed --posix \"$@\"\n")
+            sed_wrap.chmod(0o755)
+            posix_env = dict(h["env"])
+            posix_env["PATH"] = f"{posix_bin}:{posix_env['PATH']}"
+
+            r_dry = subprocess.run(
+                [
+                    "sh", str(ENROL_SCRIPT),
+                    "--esp-job", str(h["job"]),
+                    "--volume", str(h["vol"]),
+                    "--object", str(h["stage1"]),
+                    "--dry-run",
+                ],
+                env=posix_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_dry.returncode, 0, r_dry.stderr)
+            self.assertIn("--compress", r_dry.stdout)
+
+            for bad_key in ("password", "auth_blob"):
+                pretty_bad = tmp / f"bad-{bad_key}.json"
+                pretty_bad.write_text(json.dumps({
+                    "schema_version": 1,
+                    "volume_group_uuid": VGID_J413,
+                    "owner_username": "alice",
+                    bad_key: "secret-value",
+                }, indent=2) + "\n")
+                r_bad = subprocess.run(
+                    [
+                        "sh", str(ENROL_SCRIPT),
+                        "--esp-job", str(pretty_bad),
+                        "--volume", str(h["vol"]),
+                        "--object", str(h["stage1"]),
+                        "--dry-run",
+                    ],
+                    env=posix_env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(r_bad.returncode, 0, f"should reject {bad_key} under sed --posix")
+                self.assertIn("disallowed secret", r_bad.stderr)
 
     def test_metacharacter_password_passes_literally_with_zero_expansion_or_leak(self):
         # Exercises leading/trailing spaces, backslash, shell metachars, glob chars, printf specs.

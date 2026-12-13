@@ -88,12 +88,11 @@ validate_username() {
 }
 
 validate_uuid() {
-  printf '%s' "$1" | tr 'a-f' 'A-F' | sed -n '/^[0-9A-F]\{8\}-[0-9A-F]\{4\}-[0-9A-F]\{4\}-[0-9A-F]\{4\}-[0-9A-F]\{12\}$/p' | grep -q . 2>/dev/null || \
-  case "$(printf '%s' "$1" | tr 'a-f' 'A-F')" in
+  up=$(printf '%s' "$1" | tr 'a-f' 'A-F')
+  case "$up" in
+    00000000-0000-0000-0000-000000000000) return 1 ;;
     [0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]-[0-9A-F][0-9A-F][0-9A-F][0-9A-F]-[0-9A-F][0-9A-F][0-9A-F][0-9A-F]-[0-9A-F][0-9A-F][0-9A-F][0-9A-F]-[0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F])
-      [ "$(printf '%s' "$1" | tr 'a-f' 'A-F')" != "00000000-0000-0000-0000-000000000000" ]
-      return $?
-      ;;
+      return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -114,31 +113,30 @@ validate_bputil_flags() {
 }
 
 # Parse a simple flat JSON string field from a validated stage1-job.json without python/jq
-# (recoveryOS-safe POSIX sh). Refuses files containing any secret/password field.
+# (recoveryOS-safe POSIX sh + BSD/GNU `sed -E`). Refuses files containing any secret/password field.
 json_str_field() {
   file="$1"
   key="$2"
-  sed -n "s/^[[:space:]]*\"${key}\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\"[[:space:]]*,\{0,1\}[[:space:]]*$/\1/p" "$file" | sed -n '1p'
+  sed -E -n "s/^[[:space:]]*\"${key}\"[[:space:]]*:[[:space:]]*\"([^\"]*)\"[[:space:]]*,?[[:space:]]*$/\1/p" "$file" | sed -n '1p'
 }
 
 json_bool_field() {
   file="$1"
   key="$2"
-  sed -n "s/^[[:space:]]*\"${key}\"[[:space:]]*:[[:space:]]*\(true\|false\)[[:space:]]*,\{0,1\}[[:space:]]*$/\1/p" "$file" | sed -n '1p'
+  sed -E -n "s/^[[:space:]]*\"${key}\"[[:space:]]*:[[:space:]]*(true|false)[[:space:]]*,?[[:space:]]*$/\1/p" "$file" | sed -n '1p'
 }
 
 check_job_has_no_secrets() {
   file="$1"
-  # Refuse any key whose name suggests a password, credential, secret, or token,
-  # whether pretty-printed or single-line JSON.
-  low=$(tr 'A-Z' 'a-z' < "$file" 2>/dev/null)
-  case "$low" in
-    *\"*pass*\"*:|*\"*secret*\"*:|*\"*cred*\"*:|*\"*token*\"*:|*\"*shadow*\"*:|*\"*kerberos*\"*:|*\"*keybag*\"*:)
+  # Refuse any key whose name suggests a password, credential, secret, token, or auth blob,
+  # whether pretty-printed or single-line JSON (portable across BSD sed and GNU sed).
+  compact=$(tr 'A-Z' 'a-z' < "$file" 2>/dev/null | tr -d ' \t\r\n')
+  case "$compact" in
+    *\"*pass*\":*|*\"*secret*\":*|*\"*cred*\":*|*\"*token*\":*|*\"*shadow*\":*|*\"*kerberos*\":*|*\"*keybag*\":*|*\"*auth*\":*)
       die "refusing ESP job $file: disallowed secret/credential key present"
       ;;
   esac
-  # Also check with optional whitespace before ':'.
-  if tr 'A-Z' 'a-z' < "$file" | tr -d ' \t\r\n' | sed -n '/"[^"]*\(pass\|secret\|cred\|token\|shadow\|kerberos\|keybag\)[^"]*":/p' | sed -n '1p' | grep -q . 2>/dev/null; then
+  if [ -n "$(printf '%s\n' "$compact" | sed -E -n '/"[^"]*(pass|secret|cred|token|shadow|kerberos|keybag|auth)[^"]*":/p' | sed -n '1p')" ]; then
     die "refusing ESP job $file: disallowed secret/credential key present"
   fi
 }

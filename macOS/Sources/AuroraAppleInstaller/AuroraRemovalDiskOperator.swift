@@ -644,6 +644,10 @@
     }
 
     func read(_ components: [String], limit: Int) throws -> Data? {
+      try read(components, limit: limit, allowPermissionDenied: false)
+    }
+
+    func read(_ components: [String], limit: Int, allowPermissionDenied: Bool) throws -> Data? {
       let path = components.joined(separator: "/")
       var directory = dup(root)
       guard directory >= 0 else { throw Self.failure(path) }
@@ -653,7 +657,7 @@
         let flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | (last ? 0 : O_DIRECTORY)
         let next = openat(directory, component, flags)
         if next < 0 {
-          if errno == ENOENT { return nil }
+          if errno == ENOENT || (allowPermissionDenied && errno == EACCES) { return nil }
           throw Self.failure(path)
         }
         var info = stat()

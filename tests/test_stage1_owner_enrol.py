@@ -725,6 +725,34 @@ class RecoveryEnrolSecurityTests(unittest.TestCase):
             data = path.read_bytes()
             self.assertNotIn(secret.encode(), data, f"password leaked into file {path}!")
 
+    def test_stage1_format_help_matches_dry_run(self):
+        help_result = subprocess.run(
+            ["sh", str(ENROL_SCRIPT), "--help"], check=True, capture_output=True, text=True,
+        )
+        self.assertIn("--raw", help_result.stdout)
+        self.assertIn("Mach-O", help_result.stdout)
+        with tempfile.TemporaryDirectory() as td:
+            h = self._make_harness(Path(td), expected_pass="unused")
+            # The job requests compression. Raw objects must still use raw
+            # entry arguments without passing compression to kmutil.
+            for raw in (False, True):
+                with self.subTest(raw=raw):
+                    command = [
+                        "sh", str(ENROL_SCRIPT), "--dry-run", "--esp-job", str(h["job"]),
+                        "--volume", str(h["vol"]), "--object", str(h["stage1"]),
+                    ]
+                    if raw:
+                        command.append("--raw")
+                    result = subprocess.run(
+                        command, env=h["env"], check=True, capture_output=True, text=True,
+                        stdin=subprocess.DEVNULL, timeout=10,
+                    )
+                    line = next(s for s in result.stdout.splitlines() if "configure-boot" in s)
+                    mode = " --raw --entry-point 2048 --lowest-virtual-address 0" if raw else ""
+                    compression = "" if raw else " --compress"
+                    expected = f'configure-boot -c {h["stage1"]}{mode} -v {h["vol"]}{compression}'
+                    self.assertEqual(line[line.index("configure-boot"):], expected)
+
     def test_unpaired_recovery_opens_startup_disk_without_an_enrolment_prompt(self):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)

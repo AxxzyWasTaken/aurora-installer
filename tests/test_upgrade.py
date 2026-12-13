@@ -51,6 +51,7 @@ def sample_inspect(
         f"  boot.bin: 3473408 bytes, sha256 855e0af4ba8ba081, m1n1 a7a2cc8b, 16 KiB aligned: {boot_bin_aligned}",
         "Preboot:",
         enrolled_line,
+        "update-firmware capability: preserve-recovery-image",
         journal,
     ])
 
@@ -312,6 +313,30 @@ class FlowTests(unittest.TestCase):
             rc = UG.main(["--backup-dir", str(env.backup_dir), *argv])
         return rc, buf.getvalue()
 
+    def test_old_helper_stops_before_growth_or_disarm(self):
+        for args in (["--check"], ["--stage-only"], ["--grow-stub"], []):
+            with self.subTest(args=args), tempfile.TemporaryDirectory() as tmp:
+                state = sample_inspect(free_mb=100, state="armed: awaiting 1TR")
+                old = state.replace("update-firmware capability: preserve-recovery-image", "")
+                env = FakeEnv(tmp, inspect_text=old)
+                with self.assertRaisesRegex(UG.Stop, "Update aurora-stub"):
+                    self._run(env, args)
+                self.assertEqual(env.events, [])
+                self.assertEqual(env.default_vol, "Aurora")
+
+    def test_stage_only_stays_in_linux_and_can_cancel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = FakeEnv(tmp)
+            rc, text = self._run(env, ["--stage-only"])
+            self.assertEqual(rc, 0)
+            self.assertIn("Do not enter Recovery", text)
+            self.assertNotIn("two Recovery visits", text)
+            self.assertEqual(env.events, [("stub", "update-firmware")])
+            env.events.clear()
+            rc, _ = self._run(env, ["--cancel"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(env.events, [("stub", "rollback")])
+
     def test_check_installed_stub_runs_dry_run(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = FakeEnv(tmp)
@@ -358,6 +383,7 @@ class FlowTests(unittest.TestCase):
             self.assertIn("--commit", retire_cmd)
             self.assertEqual(env.default_vol, "Macintosh HD")
             self.assertIn("Next steps:", text)
+            self.assertIn("two Recovery visits", text)
             state = json.loads((env.backup_dir / f"{CONTAINER}-state.json").read_text())
             self.assertTrue(state["switched_default"])
             self.assertTrue(state["retired_policy"])

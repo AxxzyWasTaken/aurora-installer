@@ -39,6 +39,41 @@ class Slice:
             return f.read(n)
 
 
+class ProductName(unittest.TestCase):
+    def test_product_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(wd.product_name(d), "Aurora")
+            for text, name in [("Omarchy\n", "Omarchy"), ("", "Aurora"), ("a\nb", "Aurora"),
+                               ("$(reboot)", "Aurora"), ("x" * 40, "Aurora")]:
+                with open(os.path.join(d, "product"), "w", encoding="utf-8") as f:
+                    f.write(text)
+                with self.subTest(text=text):
+                    self.assertEqual(wd.product_name(d), name)
+
+    def test_messages_use_the_product_name(self):
+        group = "326D29E1-E8AC-4D6E-BD52-753C93AE5386"
+        source = os.path.join(HERE, "..", "tools", "whole-disk", "aurora_whole_disk.py")
+        with tempfile.TemporaryDirectory() as d:
+            shutil.copy(source, d)
+            with open(os.path.join(d, "product"), "w", encoding="utf-8") as f:
+                f.write("Omarchy\n")
+            code = ("import aurora_whole_disk as wd, sys\n"
+                    f"print(wd.owner_problem(False, None, {group!r})['problem'])\n"
+                    f"print(wd.owner_problem(True, None, {group!r})['problem'])\n"
+                    "print(wd.OWNER_PHASES['creating'])\n"
+                    "print(wd.CLAIM_NAME)\n")
+            env = dict(os.environ, PYTHONPATH=os.pathsep.join(
+                [d, os.path.join(HERE, "..", "asahi_firmware")]))
+            out = subprocess.run([sys.executable, "-c", code], env=env, check=True,
+                                 capture_output=True, text=True).stdout
+        self.assertIn("no Omarchy Recovery", out)
+        self.assertIn("Omarchy Installer → Utilities → Create Recovery Account…", out)
+        self.assertIn("Open Omarchy Installer", out)
+        # The partition name on disk is not a message: it never changes.
+        self.assertEqual(out.splitlines()[-1], "Aurora (from macOS)")
+        self.assertEqual(out.replace("Aurora (from macOS)", "").count("Aurora"), 0)
+
+
 @unittest.skipUnless(shutil.which("sfdisk"), "needs sfdisk")
 class WholeDiskImage(unittest.TestCase):
     def setUp(self):

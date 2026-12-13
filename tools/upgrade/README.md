@@ -86,3 +86,13 @@ make -C tools/upgrade check
 Run `sudo aurora-upgrade --check --grow-stub` to inspect the proposed layout. A container can grow into the unallocated sectors immediately after it. Relocation needs a separate aligned extent large enough for the entire new container. For example, a 2,384 MiB partition growing to 8,192 MiB needs 5,808 MiB directly after it or an 8,192 MiB extent elsewhere on the same disk. Deleting files inside another partition will not create this space.
 
 The installer does not shrink other partitions. Leave disk management tools closed during the upgrade. If the layout changes during backup or relocation, stop and inspect the current layout before retrying. A stopped relocation can leave a copy in the destination extent.
+
+### Preparing a slim Mach-O Stage 1 for a distribution
+
+The optional `make install-stage1` target installs a Python module beside the Recovery helpers. It requires the pinned Aura submodule at build time. Run `make check-stage1` to exercise an isolated installation. The existing `aurora-upgrade` command does not invoke this module yet.
+
+The optional package includes the MIT-licensed `aurora_stage1.py` and two GPL-2.0-only tools from Aura, `fill_stage1_config.py` and `macho_boot_object.py`. Include both licenses in the distribution package metadata and retain the source notices.
+
+For an ordinary, unpadded Mach-O launcher, pass the archive bytes, an `aurora_stage1.Release`, the confirmed EFI partition UUID and the existing Stage 2 path to `aurora_stage1.prepare`. Use trusted distribution metadata for the exact build version, commit, archive SHA-256, and sizes and SHA-256 digests of both `aura.bin` and `aura-boot.macho`. Keep the build version separate from the release tag. The caller must verify the target against the enrolled Stage 1 and the Recovery application.
+
+The module checks both members, fills the factory configuration in the raw image and rebuilds the matching wrapper with Aura's own tools. This also updates the identifiers derived from the raw bytes. Hash the returned bytes separately for the upgrade helper and retain the original release digests. The command must still check the installed version, destination and launcher before writing. Keep padded and secure installations on their existing paths.

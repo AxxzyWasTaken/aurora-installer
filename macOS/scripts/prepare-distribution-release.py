@@ -16,6 +16,7 @@ PROFILES = tuple(f"{distribution}-{desktop}" for distribution in ("fedora", "arc
                  for desktop in ("kde", "gnome", "minimal"))
 OMARCHY_PROFILE = "omarchy-hyprland"
 DEBIAN_PROFILES = tuple(f"debian-{desktop}" for desktop in ("kde", "gnome", "minimal"))
+INSTALLER_RELEASE_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|rc)\.[1-9][0-9]*)?")
 
 
 def check_bundled_default(catalog, default_channel, name):
@@ -36,9 +37,7 @@ def prepare(source, output, sealed=False, signing_team=None, stable_release_tag=
                 + (DEBIAN_PROFILES if has_debian else ()))
     if signing_team is not None and not re.fullmatch(r"[A-Z0-9]{10}", signing_team):
         raise ValueError("invalid release signing team")
-    if stable_release_tag is not None and not re.fullmatch(
-        r"v[0-9]+\.[0-9]+\.[0-9]+-alpha\.[1-9][0-9]*", stable_release_tag
-    ):
+    if stable_release_tag is not None and INSTALLER_RELEASE_TAG.fullmatch(stable_release_tag) is None:
         raise ValueError("invalid Stable installer release tag")
     if stable_release_tag is not None and not sealed:
         raise ValueError("a Stable default requires sealed catalogs")

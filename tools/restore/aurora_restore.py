@@ -960,6 +960,20 @@ die "couldn't start $APP"
 """
 
 
+def enter_recovery(plan):
+    """Step 2 of what `apply` prints: which Recovery to start. With no macOS
+    on the disk, the installation's own Recovery (one hold, Options) showed
+    “no volumes to recover” and no Terminal on the one Mac tried (J700AP,
+    27.2); System Recovery gave a Terminal there."""
+    if plan.get("macos"):
+        return ("  2. Press and hold the power button until “Loading startup options” appears, "
+                "choose Options,\n     then Continue (log in if asked).")
+    return ("  2. Press and release the power button, then at once press and hold it until "
+            "“Loading startup options”\n     appears: that starts System Recovery. (With no "
+            f"macOS on the disk, {PRODUCT}'s own Recovery, one\n     long hold and Options, "
+            "offers no Terminal. Never choose Erase Mac.)")
+
+
 def recovery_line(plan):
     return (f"sh \"$(diskutil mount {plan['espUUID']} >/dev/null; diskutil info "
             f"{plan['espUUID']} | sed -n 's/^ *Mount Point: *//p')/{REQUEST_DIR}/restore.sh\"")
@@ -1087,8 +1101,7 @@ def cmd_apply(a):
     print(f"""
 Ready. Now:
   1. Shut down this Mac.
-  2. Press and hold the power button until “Loading startup options” appears, choose Options,
-     then Continue (log in if asked).
+{enter_recovery(plan)}
   3. Join a network (Wi-Fi menu, top right), then Utilities -> Terminal and type:
 
        {recovery_line(plan)}

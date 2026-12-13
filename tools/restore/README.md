@@ -26,6 +26,20 @@ Space: the installer package size twice (package and installed app) plus 35 GB f
 
 It refuses: a board Apple's catalog doesn't list for the version; an older build than the newest of its major (Apple usually won't personalize those) unless `--older` is given; a root that isn't a single btrfs partition, plain or one LUKS volume, followed by System Recovery (`alongside`); a shrink that would leave Linux under its used size plus 10 GiB; and a Mac with no macOS and no recovery account, where nobody can approve a new macOS. In that last case it points to `dfu-help`.
 
+## Run on a real Mac
+
+One run, J700AP, system firmware 27.2, encrypted btrfs root, macOS removed before with `aura remove-macos` (Omarchy build of these tools, 2026-12-13):
+
+- `apply 27.2.1` shrank the encrypted root online from 236.4 GB to 165.5 GB; scrub clean, and the next start unlocked it with the mapping at the new size.
+- The installation's own Recovery (one long hold, Options) opened Recovery Assistant with “Your Mac has no volumes to recover”: no Utilities menu, no Terminal, only Erase Mac. The recovery account was `finalized` and listed in Preboot's `AdminUserRecoveryInfo.plist`. Cause unknown. `apply` now names System Recovery when the disk has no macOS.
+- System Recovery (27.2) gave a Terminal. `restore.sh --check` passed there; the run created the 70.9 GB container in the planned gap and downloaded the package (resumed once).
+- `installer -pkg … -target "/Volumes/macOS 27.2.1"` installed the app, then failed: the package's script copied the package to `/Volumes/macOS 27.2.1Applications/…` and filled Recovery's RAM disk. Finished by hand (stray folder removed, package moved in as `SharedSupport.dmg`); the script now does the same.
+- The script's own message for that failure stopped it with `LABEL?: unbound variable` (bash 3.2 and a curly quote after `$LABEL`); fixed.
+- Apple's installer app, started from Terminal, offered the recovery account as the owner of the new volume and took its password. macOS 27.2.1 installed and starts; it became the default startup disk. The Linux root still unlocks, scrub clean, every kept partition in place.
+- After the restore macOS lies after Linux on the disk, where an APFS container can't grow back over it. The Omarchy installer's Remove Omarchy refused that layout (it expects macOS before Linux) and changed nothing. The way back to macOS alone on that Mac: the Linux partitions and the startup container were deleted from macOS (`diskutil eraseVolume free none`, `diskutil apfs deleteContainer`), then Recovery's Erase Mac, after an Apple Account sign-in, laid the disk out afresh and reinstalled macOS. The owner reported this; the layout after it was not recorded.
+
+Not run on a Mac: `--replace`, `--unattended`, `cancel --regrow`, the fixed script from start to end, Apple's installer started from the installation's own Recovery, and setup without an iPhone or Apple ID.
+
 ## Development
 
 `make check` (unprivileged; needs `sfdisk` and `unshare` for the Recovery-script tests, which run `restore.sh` in a user and mount namespace against stand-ins for `diskutil`, `curl` and `installer`). `sudo make image-test DIR=<scratch> LOGS=<dir>` runs the real `plan`/`apply`/`cancel`/`apply --replace` on a loop device with 4096-byte sectors, synthetic Apple containers and a 100 GiB sparse btrfs root. It reads Apple's catalog, so it needs the network. A fourth argument `crypt` (`image-test.sh <scratch> <logs> <version> crypt`) runs it with the root on LUKS2 and stands in for each restart by closing and reopening the volume.

@@ -378,6 +378,13 @@ class ScriptValues(unittest.TestCase):
     LINE_BREAKS = ['Macintosh HD\nPLAN\necho INJECTED-AS-$(id -un) > "$OUT/pwned"\ncat <<\'PLAN\'',
                    "Mac\rintosh", "Mac\x00HD", "Mac\x1b[2JHD", "Mac\tHD", "Mac\x7fHD"]
 
+    def test_without_macos_the_steps_name_system_recovery(self):
+        self.assertIn("choose Options", ar.enter_recovery(self.plan()))
+        steps = ar.enter_recovery(self.plan(macos=None))
+        self.assertIn("System Recovery", steps)
+        self.assertIn("Never choose Erase Mac", steps)
+        self.assertNotIn("choose Options", steps)
+
     def test_no_variable_is_followed_by_a_non_ascii_character(self):
         """Recovery's bash 3.2 takes the first byte of “ or ” after $NAME as
         part of the name, and `set -u` then stops the script."""

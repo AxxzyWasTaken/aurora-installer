@@ -848,7 +848,7 @@ if [ $RESUME = 0 ] && [ "$n" = $((want + 1)) ] && [ "$PRESENT" = 0 ] && [ -d "$V
     die "$VOL exists but this script didn't record it (stopped right after creating it?). If it is empty, delete it in Disk Utility, then $(rerun)"
 fi
 if [ $RESUME = 0 ] && [ -e "$VOL" ]; then
-    die "$VOL already exists (another drive or volume named “$LABEL”?): eject or rename it, then $(rerun)"
+    die "$VOL already exists (another drive or volume named “${{LABEL}}”?): eject or rename it, then $(rerun)"
 fi
 mounted_here() {{ # the volume at $VOL is mounted there and is on the internal disk
     vinfo=$(diskutil info -plist "$VOL" 2>/dev/null) || return 1
@@ -926,9 +926,19 @@ else
         sleep 5
     done
     got=$(stat -f %z "$PKG")
-    [ "$got" = "$PKG_SIZE" ] || die "downloaded $got bytes, expected $PKG_SIZE; delete “$PKG” and $(rerun)"
+    [ "$got" = "$PKG_SIZE" ] || die "downloaded $got bytes, expected $PKG_SIZE; delete “${{PKG}}” and $(rerun)"
     say "installing the installer (Apple checks its signature)"
-    installer -pkg "$PKG" -target "$VOL" || die "Apple's installer refused the package. Only $VOL was changed; to undo, delete “$LABEL” in Disk Utility"
+    if ! installer -pkg "$PKG" -target "$VOL"; then
+        # Seen with 27.2.1 in System Recovery: the package installs the app, then its script
+        # copies the package to "${{VOL}}Applications/..." (no slash), which is Recovery's RAM
+        # disk and fills up. The app only lacks the package as SharedSupport.dmg: move it in.
+        app=$(ls -d "$VOL"/Applications/Install\ macOS*.app 2>/dev/null | head -n 1)
+        [ -n "$app" ] || die "Apple's installer refused the package. Only $VOL was changed; to undo, delete “${{LABEL}}” in Disk Utility"
+        say "Apple's package didn't finish; putting it into $app"
+        [ ! -d "${{VOL}}Applications" ] || rm -rf "${{VOL}}Applications"
+        mkdir -p "$app/Contents/SharedSupport"
+        mv "$PKG" "$app/Contents/SharedSupport/SharedSupport.dmg"
+    fi
     APP=$(installed_app) || die "the installer app wasn't installed completely; $(rerun)"
     rm -f "$PKG"
 fi
@@ -942,7 +952,7 @@ if [ $UNATTENDED = 1 ]; then
     exec "$APP/Contents/Resources/startosinstall" --agreetolicense --volume "$VOL" \\
         ${{OWNER:+--user "$OWNER"}} --passprompt
 fi
-say "starting $APP: choose “$LABEL” as the disk"
+say "starting $APP: choose “${{LABEL}}” as the disk"
 for bin in "$APP"/Contents/MacOS/*; do
     [ -x "$bin" ] && exec "$bin"
 done

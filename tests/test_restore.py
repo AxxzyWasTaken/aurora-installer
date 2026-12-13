@@ -7,6 +7,7 @@ import io
 import json
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -377,6 +378,13 @@ class ScriptValues(unittest.TestCase):
     LINE_BREAKS = ['Macintosh HD\nPLAN\necho INJECTED-AS-$(id -un) > "$OUT/pwned"\ncat <<\'PLAN\'',
                    "Mac\rintosh", "Mac\x00HD", "Mac\x1b[2JHD", "Mac\tHD", "Mac\x7fHD"]
 
+    def test_no_variable_is_followed_by_a_non_ascii_character(self):
+        """Recovery's bash 3.2 takes the first byte of “ or ” after $NAME as
+        part of the name, and `set -u` then stops the script."""
+        for mode in ("alongside", "replace"):
+            script = ar.recovery_script(self.plan(mode))
+            self.assertEqual(re.findall(r"\$[A-Za-z_][A-Za-z_0-9]*[^\x00-\x7f]", script), [])
+
     def plan(self, mode="alongside", **over):
         """The reproducer's plan: an empty partition list, so the stand-in
         diskutil passes every check and the script reaches the plan."""
@@ -553,6 +561,13 @@ res="$4/Applications/Install macOS Test.app/Contents/Resources"
 mkdir -p "$res"
 printf '#!/bin/sh\necho "startosinstall $*" >> "$FAKE_LOG"\n[ "$1" = --license ] && echo LICENSE TEXT\nexit 0\n' > "$res/startosinstall"
 chmod +x "$res/startosinstall"
+if [ -e "$FAKE_LOG.noslash" ]; then
+    # As Apple's 27.2.1 package does in Recovery: its script copies the package to
+    # "<target>Applications/..." (no slash), outside the volume, and fails.
+    mkdir -p "$4Applications/Install macOS Test.app/Contents/SharedSupport"
+    echo partial > "$4Applications/Install macOS Test.app/Contents/SharedSupport/SharedSupport.dmg"
+    exit 1
+fi
 # Apple's postinstall: link the package in as SharedSupport.dmg (same volume).
 mkdir -p "$4/Applications/Install macOS Test.app/Contents/SharedSupport"
 ln -f "$2" "$4/Applications/Install macOS Test.app/Contents/SharedSupport/SharedSupport.dmg"
@@ -650,6 +665,16 @@ class RecoveryScript(DiskImage):
             "-target /Volumes/macOS 27.2.1",
             "app-started ",
         ])
+
+    def test_a_package_that_copies_itself_beside_the_volume_is_finished_by_hand(self):
+        self.make()
+        plan = self.plan("alongside")
+        p, calls = self.harness(
+            plan, ar.phrase(plan),
+            pre='touch "$FAKE_LOG.noslash" && ')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("Apple's package didn't finish", p.stdout)
+        self.assertEqual(calls[-1], "app-started ")
 
     def test_replace_deletes_exactly_the_listed_partitions(self):
         self.make()

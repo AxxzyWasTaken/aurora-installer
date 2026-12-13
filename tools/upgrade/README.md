@@ -42,3 +42,9 @@ sudo aurora-upgrade --cancel                 # restore old policy, startup volum
 ```sh
 make -C tools/upgrade check
 ```
+
+## Making room for an upgrade
+
+Run `sudo aurora-upgrade --check --grow-stub` to inspect the proposed layout. A container can grow into the unallocated sectors immediately after it. Relocation needs a separate aligned extent large enough for the entire new container. For example, a 2,384 MiB partition growing to 8,192 MiB needs 5,808 MiB directly after it or an 8,192 MiB extent elsewhere on the same disk. Deleting files inside another partition will not create this space.
+
+The installer does not shrink other partitions. Leave disk management tools closed during the upgrade. If the layout changes during backup or relocation, stop and inspect the current layout before retrying. A stopped relocation can leave a copy in the destination extent.

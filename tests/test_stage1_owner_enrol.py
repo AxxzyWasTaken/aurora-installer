@@ -10,6 +10,7 @@ from pathlib import Path
 import plistlib
 import pty
 import select
+import shutil
 import stat
 import subprocess
 import sys
@@ -957,15 +958,26 @@ class RecoveryEnrolSecurityTests(unittest.TestCase):
             self.assertNotEqual(r_nil.returncode, 0)
             self.assertIn("invalid volume group UUID", r_nil.stderr)
 
-            # POSIX-strict sed (--posix, matching macOS BSD sed) must still parse
-            # compress:true and refuse secret/auth keys in pretty-printed JSON.
-            posix_bin = tmp / "posix-bin"
-            posix_bin.mkdir()
-            sed_wrap = posix_bin / "sed"
-            sed_wrap.write_text("#!/bin/sh\nexec /usr/bin/sed --posix \"$@\"\n")
-            sed_wrap.chmod(0o755)
+            # On GNU sed (Linux), wrap with `--posix` to match macOS BSD sed;
+            # on Darwin/BSD sed, use the native BSD sed directly.
+            sed_bin = shutil.which("sed") or "/usr/bin/sed"
             posix_env = dict(h["env"])
-            posix_env["PATH"] = f"{posix_bin}:{posix_env['PATH']}"
+            supports_posix = (
+                subprocess.run(
+                    [sed_bin, "--posix", ""],
+                    input="",
+                    text=True,
+                    capture_output=True,
+                ).returncode
+                == 0
+            )
+            if supports_posix:
+                posix_bin = tmp / "posix-bin"
+                posix_bin.mkdir()
+                sed_wrap = posix_bin / "sed"
+                sed_wrap.write_text(f"#!/bin/sh\nexec {sed_bin} --posix \"$@\"\n")
+                sed_wrap.chmod(0o755)
+                posix_env["PATH"] = f"{posix_bin}:{posix_env['PATH']}"
 
             r_dry = subprocess.run(
                 [

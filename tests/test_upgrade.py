@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import plistlib
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -62,6 +63,8 @@ def sample_inspect(
         '  System   slot 1 "Aurora" 55A10B28-A674-49C4-8197-2F57012A9E04: unsealed, unencrypted, case-insensitive; writable',
         f"state: {state}",
         "System:",
+        "  app:             Finish Installation.app (present)",
+        "  recovery marker: .IAPhysicalMedia (armed)" if state.startswith("armed") else "  recovery marker: disabled",
         f"  boot.bin: 3473408 bytes, sha256 855e0af4ba8ba081, m1n1 a7a2cc8b, 16 KiB aligned: {boot_bin_aligned}",
         "Preboot:",
         enrolled_line,
@@ -112,6 +115,14 @@ class FakeEnv:
             str(self.stub_img): volume_info("Aurora", VGID),
             "macos": volume_info("Macintosh HD", MAC_GROUP, sealed=True),
         }
+        self.app_info = plistlib.dumps({"CFBundleExecutable": "launcher"}, fmt=plistlib.FMT_BINARY)
+        self.app_files = {
+            "Info.plist": ("0644", len(self.app_info)),
+            "MacOS/launcher": ("0755", 200),
+            "Resources/step2.sh": ("0755", 100),
+            "Resources/boot.bin": ("0644", 32768),
+        }
+        self.other_files = self.app_files.copy()
         self.policies = policy_files(MAC_GROUP)
         self.inspections = {"macos": subprocess_result(1, "")}
 
@@ -126,6 +137,7 @@ class FakeEnv:
                        "    the enrolled object carries that manifest: yes\n  recovery policy ABC…\n")
         else:
             report = report.replace("state: installed", "state: armed")
+            report = report.replace("recovery marker: disabled", "recovery marker: .IAPhysicalMedia (armed)")
             report += "\n  none (no LocalPolicy yet)\n"
         self.inspections["other"] = subprocess_result(0, report)
 
@@ -140,6 +152,10 @@ class FakeEnv:
                 + "".join(f"{dev} {UG.APFS_TYPE}\n" for dev in self.info)
             )
         if cmd[0] == "apfuse":
+            if cmd[1:5] == ("walk", "--no-content", "--no-xattrs", "--volume=1"):
+                files = self.other_files if cmd[-1] == "other" else self.app_files
+                return "".join(f"/Finish Installation.app/Contents/{name}\tf\t{mode}\t0\t0\t1\t{size}\n"
+                               for name, (mode, size) in files.items())
             if cmd[1] == "info":
                 if cmd[-1] == str(self.isc_img):
                     return "volume slot 2: iSCPreboot\n"
@@ -200,6 +216,8 @@ class FakeEnv:
         if cmd[0] == "blockdev":
             return subprocess_result(0, "")
         if cmd[0] == "apfuse":
+            if cmd[1:4] == ["cat", "--volume=1", "/Finish Installation.app/Contents/Info.plist"]:
+                return subprocess_result(0, self.app_info)
             self.apfuse_calls.append(list(cmd))
             self.events.append(("apfuse", cmd[1]))
             if cmd[1] == "resize":
@@ -353,6 +371,54 @@ class FlowTests(unittest.TestCase):
         ):
             rc = UG.main(["--backup-dir", str(env.backup_dir), *argv])
         return rc, buf.getvalue()
+
+    def test_incomplete_armed_sibling_stops_even_with_a_separate_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = FakeEnv(tmp, volumes="1) Macintosh HD\n*2) Aurora\n3) Aurora 27.2")
+            env.sibling("Aurora 27.2", enrolled=False)
+            env.other_files = {"Resources/boot.bin": ("0644", 32768)}
+            for args in (["--check"], ["--grow-stub"], ["--stage-only"]):
+                with self.assertRaisesRegex(UG.Stop, "other.*Info.plist"):
+                    self._run(env, args)
+            self.assertEqual(env.events, [])
+            self.assertFalse(env.backup_dir.exists())
+
+    def test_new_helper_incomplete_app_status_blocks_both_images_and_devices(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = FakeEnv(tmp)
+            env.sibling("Other", enrolled=False)
+            report = env.inspections["other"]
+            report.stdout = report.stdout.replace("state: armed", "state: incomplete: armed with an invalid recovery app")
+            report.stdout = report.stdout.replace("(present)", "(incomplete)")
+            for rc in (0, 1):
+                report.returncode = rc
+                with self.assertRaisesRegex(UG.Stop, "incomplete Recovery app on other"):
+                    self._run(env, ["--check"])
+            self.assertEqual(env.events, [])
+
+    def test_bad_target_recovery_payload_is_rejected_before_upgrade(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = FakeEnv(tmp)
+            for name in env.app_files.copy():
+                row = env.app_files.pop(name)
+                with self.assertRaisesRegex(UG.Stop, name):
+                    self._run(env, ["--stage-only"])
+                env.app_files[name] = row
+            env.app_files["MacOS/launcher"] = ("0644", 19)
+            with self.assertRaisesRegex(UG.Stop, "MacOS/launcher"):
+                self._run(env, [])
+            self.assertEqual(env.events, [])
+            self.assertFalse(env.backup_dir.exists())
+
+    def test_invalid_executable_or_malformed_bundle_plist_stops(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = FakeEnv(tmp)
+            for data in (plistlib.dumps({"CFBundleExecutable": "../other"}), b"bad", b"<plist>", b""):
+                env.app_info = data
+                env.app_files["Info.plist"] = ("0644", len(data))
+                with self.assertRaises(UG.Stop):
+                    self._run(env, [])
+            self.assertEqual(env.events, [])
 
     def test_inspection_failure_is_not_a_pending_upgrade(self):
         with tempfile.TemporaryDirectory() as tmp:

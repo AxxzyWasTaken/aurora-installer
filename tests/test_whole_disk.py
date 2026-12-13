@@ -19,7 +19,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "tools", "whole-disk"))
-sys.path.insert(0, os.path.join(HERE, "..", "tools", "wifi-firmware"))
+sys.path.insert(0, os.path.join(HERE, "..", "asahi_firmware"))
 import apfs_ro  # noqa: E402
 import aurora_whole_disk as wd  # noqa: E402
 import whole_disk_fixtures as fx  # noqa: E402
@@ -252,6 +252,110 @@ class WholeDiskImage(unittest.TestCase):
         self.assertIn("no recovery account", wd.owner_problem(True, None, group)["problem"])
         self.assertIn("no Aurora Recovery", wd.owner_problem(False, pointer("finalized"),
                                                              group)["problem"])
+        self.assertIn("still marked as installing",
+                      wd.owner_problem(True, pointer("finalized"), group,
+                                       promoted=False)["problem"])
+        self.assertIn("Preboot recovery metadata is incomplete",
+                      wd.owner_problem(True, pointer("finalized"), group,
+                                       promoted=True,
+                                       preboot_missing=["CryptoUserInfo.plist"])["problem"])
+        self.assertIsNone(
+            wd.owner_problem(True, pointer("finalized"), group,
+                             promoted=True, preboot_missing=[])["problem"])
+
+    def test_aurora_stub_with_update_volume_not_misclassified_as_macos(self):
+        chosen = wd.read_chosen(self.chosen)
+        slot_group = "78A69912-55FA-4775-B4CF-8F1F27E04585"
+        slot_vols = [
+            {"name": "Aurora 27.2 - Data", "role": 0x40, "group": slot_group,
+             "encrypted": True, "aurora_stub": False},
+            {"name": "Aurora 27.2", "role": 0x1, "group": slot_group,
+             "encrypted": False, "aurora_stub": True},
+            {"name": "Preboot", "role": 0x10, "group": "0" * 32,
+             "encrypted": False, "aurora_stub": False},
+            {"name": "Recovery", "role": 0x4, "group": "0" * 32,
+             "encrypted": False, "aurora_stub": False},
+            {"name": "Update", "role": 0xC0, "group": "0" * 32,
+             "encrypted": False, "aurora_stub": False},
+        ]
+        gpt = json.loads(json.dumps(self.gpt))
+        for p in gpt["parts"]:
+            if p["name"] == "boot":
+                p["type"] = wd.APFS
+        boot_node = next(p["node"] for p in gpt["parts"] if p["name"] == "boot")
+        layout = wd.classify(
+            gpt, chosen,
+            lambda n: slot_vols if n == boot_node else self.inspect(n))
+        self.assertEqual(layout["macos"]["uuid"], self.byname["macos"]["uuid"])
+        self.assertEqual([o["node"] for o in layout["others"]], [boot_node])
+
+    def test_owner_state_checks_promotion_and_preboot_plists(self):
+        import plistlib
+        from unittest import mock
+
+        group = wd.norm(fx.STUB_GROUP)
+        uid = "99999999-1111-4222-8333-444444444444"
+        pointer = json.dumps({
+            "username": "aurora-owner",
+            "generatedUID": uid,
+            "phase": "finalized",
+            "target": {"groupUUID": group},
+        }).encode()
+        sys_files = {
+            "/Aurora/Recovery/State/installation.json": b'{"status":"installed"}',
+            "/Aurora/Recovery/account-target.json": pointer,
+            "/aura": b"bin",
+            "/System/Library/CoreServices/SystemVersion.plist": b"<plist/>",
+        }
+        preboot_files = {
+            f"/{group}/var/db/AdminUserRecoveryInfo.plist": plistlib.dumps(
+                {"aurora-owner": {"GeneratedUID": uid}}),
+            f"/{group}/var/db/AllUsersInfo.plist": plistlib.dumps([{"GeneratedUID": uid}]),
+            f"/{group}/var/db/CryptoUserInfo.plist": plistlib.dumps({uid: {"UserName": "aurora-owner"}}),
+            f"/{group}/var/db/secureaccesstoken.plist": plistlib.dumps({"SecureAccessToken": b"tok"}),
+        }
+
+        class FakeVol:
+            def __init__(self, files):
+                self._files = files
+
+            def resolve(self, path):
+                if path not in self._files:
+                    raise KeyError(path)
+                return (path, 0)
+
+            def read_file(self, ino):
+                return self._files[ino]
+
+        class FakeContainer:
+            def __init__(self, s_files, p_files):
+                self._s, self._p = FakeVol(s_files), FakeVol(p_files)
+
+            def volume(self, role=None):
+                if role == wd.apfs_ro.ROLE_SYSTEM:
+                    return self._s
+                if role == wd.ROLE_PREBOOT:
+                    return self._p
+                raise KeyError(role)
+
+        with mock.patch.object(wd.apfs_ro, "Container",
+                               return_value=FakeContainer(sys_files, preboot_files)):
+            self.assertIsNone(wd.owner_state("/dev/null", group)["problem"])
+
+        installing = dict(sys_files)
+        installing["/.IAPhysicalMedia"] = b"<plist/>"
+        with mock.patch.object(wd.apfs_ro, "Container",
+                               return_value=FakeContainer(installing, preboot_files)):
+            self.assertIn("still marked as installing",
+                          wd.owner_state("/dev/null", group)["problem"])
+
+        missing_token = dict(preboot_files)
+        del missing_token[f"/{group}/var/db/secureaccesstoken.plist"]
+        with mock.patch.object(wd.apfs_ro, "Container",
+                               return_value=FakeContainer(sys_files, missing_token)):
+            prob = wd.owner_state("/dev/null", group)["problem"]
+            self.assertIn("Preboot recovery metadata is incomplete", prob)
+            self.assertIn("secureaccesstoken.plist", prob)
 
     def test_no_macos_and_two_macos(self):
         chosen = wd.read_chosen(self.chosen)
@@ -285,6 +389,33 @@ class WholeDiskImage(unittest.TestCase):
         other = dict(wd.read_chosen(self.chosen), esp=self.byname["boot"]["uuid"])
         with self.assertRaisesRegex(wd.Refusal, "EFI partition isn't on this disk"):
             wd.classify(self.gpt, other, self.inspect)
+
+    def test_chosen_aurora_names_first(self):
+        # setUp writes the legacy asahi, names (LEGACY-ASAHI(2027-02-28)); aurora, ones win.
+        legacy = wd.read_chosen(self.chosen)
+        self.assertEqual((legacy["os_fw"], legacy["system_fw"], legacy["iboot1"]),
+                         ("13.5", "26.6.2", "mBoot-18000.161.10"))
+        for k, v in {"aurora,efi-system-partition": U["esp"], "aurora,os-fw-version": "27.2",
+                     "aurora,system-fw-version": "27.2.1", "aurora,iboot1-version": "iBoot-2"}.items():
+            with open(os.path.join(self.chosen, k), "wb") as f:
+                f.write(v.encode() + b"\0")
+        new = wd.read_chosen(self.chosen)
+        self.assertEqual((new["esp"], new["os_fw"], new["system_fw"], new["iboot1"]),
+                         (wd.norm(U["esp"]), "27.2", "27.2.1", "iBoot-2"))
+        for k in ("efi-system-partition", "os-fw-version", "system-fw-version", "iboot1-version"):
+            os.unlink(os.path.join(self.chosen, "asahi," + k))
+        self.assertEqual(wd.read_chosen(self.chosen), new)
+
+    def test_chosen_degenerate_aurora_falls_back_to_legacy(self):
+        # Empty, leading-NUL, whitespace, non-ASCII, or malformed aurora,* must not mask valid asahi,*.
+        for bad_esp in (b"", b"\0", b"  \n\0", b"\0" + U["esp"].encode(), b"not-a-uuid\0", b"\xff\xfe\0"):
+            with open(os.path.join(self.chosen, "aurora,efi-system-partition"), "wb") as f:
+                f.write(bad_esp)
+            with open(os.path.join(self.chosen, "aurora,os-fw-version"), "wb") as f:
+                f.write(b"\0ignored")
+            got = wd.read_chosen(self.chosen)
+            self.assertEqual(got["esp"], wd.norm(self.byname["esp"]["uuid"]))
+            self.assertEqual(got["os_fw"], "13.5")
 
     def test_chosen_required(self):
         with self.assertRaisesRegex(wd.Refusal, "device tree"):
@@ -794,6 +925,17 @@ class SmallChecks(unittest.TestCase):
             self.assertEqual(wd.root_devices("/"), ["/dev/null"])
         finally:
             wd.run = orig
+
+    def test_remove_macos_disabled_by_default(self):
+        self.assertFalse(wd.REMOVE_MACOS_ENABLED)
+        with self.assertRaisesRegex(wd.Refusal, "temporarily disabled: see issue #423"):
+            wd.require_enabled()
+        for argv in (["plan"], ["move", "--dry-run"], ["claim", "--dry-run"]):
+            err = io.StringIO()
+            with self.subTest(argv=argv), contextlib.redirect_stderr(err):
+                rc = wd.main(argv)
+            self.assertEqual(rc, 2)
+            self.assertIn("temporarily disabled: see issue #423", err.getvalue())
 
 
 if __name__ == "__main__":

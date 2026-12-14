@@ -462,7 +462,7 @@
         "os_list": [
           [
             "omarchy_target": "apple-silicon-full-os", "default_os_name": "Fixture",
-            "partitions": [["size": "1GiB"]],
+            "partitions": [["size": "1GiB"]], "supported_fw": ["14.8.3"],
           ]
         ]
       ])
@@ -518,7 +518,7 @@
       func staged(_ extra: [String: Any]) throws -> StagedInstallerArtifact {
         var template: [String: Any] = [
           "omarchy_target": "apple-silicon-full-os", "default_os_name": "Fixture",
-          "partitions": [["size": "1GiB"]],
+          "partitions": [["size": "1GiB"]], "supported_fw": ["26.6.2"],
         ]
         template.merge(extra) { _, new in new }
         let data = try JSONSerialization.data(withJSONObject: ["os_list": [template]])

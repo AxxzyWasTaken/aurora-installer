@@ -454,9 +454,9 @@
     public static let developerModeBadge = "Developer mode"
     public static let developerModeLeave = "Turn off"
     public static let developerModeBadgeHelp =
-      "Shows release candidates and other expert options. Press Command-D to turn it off."
+      "Shows Edge and other expert options. Press Command-D to turn it off."
     public static let developerModeOnLog =
-      "Developer mode is on. Release candidates and expert options are shown."
+      "Developer mode is on. Edge and expert options are shown."
     public static let developerModeOffLog =
       "Developer mode is off. Developer-only choices were reset to their defaults."
     public static let developerStubMenuTitle = "macOS Stub"
@@ -516,15 +516,15 @@
       return "\(name) (\(state))"
     }
 
-    /// Whether the channel menu lets this item be chosen. The channel in use
-    /// always stays chosen; one not yet checked, or whose check failed, can
-    /// be chosen to try it.
+    /// Whether the channel menu lets this item be chosen. Every channel shown
+    /// in the menu stays selectable; if a channel has no payload for this Mac,
+    /// selecting it explains why in plain words on screen.
     public static func channelMenuItemEnabled(
       _ channel: ReleaseChannel,
       selected: ReleaseChannel?,
       availability: ReleaseChannelAvailability?
     ) -> Bool {
-      channel == selected || availability?.isSelectable ?? true
+      true
     }
 
     /// Plain-English explanation shown at the top of the Release channel menu

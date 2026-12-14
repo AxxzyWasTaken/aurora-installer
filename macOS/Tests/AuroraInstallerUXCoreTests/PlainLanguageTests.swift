@@ -188,14 +188,14 @@
         "Release candidate (Couldn’t verify)")
     }
 
-    func testUnpublishedEdgeIsClearlyNamedAndCannotBeChosen() {
+    func testUnpublishedEdgeIsClearlyNamedAndStaysSelectable() {
       XCTAssertEqual(
         PlainLanguage.channelMenuItem(.edge, availability: .notPublished),
         "Edge (No release)")
       XCTAssertEqual(
         PlainLanguage.channelMenuItem(.edge, availability: .noRelease),
         "Edge (No release)")
-      XCTAssertFalse(
+      XCTAssertTrue(
         PlainLanguage.channelMenuItemEnabled(
           .edge, selected: .testing, availability: .notPublished))
       XCTAssertTrue(
@@ -262,18 +262,18 @@
       XCTAssertNotEqual(rollback.headline, failure.headline)
     }
 
-    func testOnlyChannelsWithNothingForThisMacAreDisabled() {
+    func testEveryVisibleChannelStaysSelectableEvenWhenUnavailable() {
       func enabled(_ channel: ReleaseChannel, _ availability: ReleaseChannelAvailability?) -> Bool {
         PlainLanguage.channelMenuItemEnabled(
           channel, selected: .testing, availability: availability)
       }
-      XCTAssertFalse(enabled(.stable, .noRelease))
-      XCTAssertFalse(enabled(.rc, .modelUnavailable(supportedDeviceIdentifiers: [])))
+      XCTAssertTrue(enabled(.stable, .noRelease))
+      XCTAssertTrue(enabled(.rc, .modelUnavailable(supportedDeviceIdentifiers: [])))
       XCTAssertTrue(enabled(.rc, .checkFailed(.network)))
       XCTAssertTrue(enabled(.rc, .checkFailed(.verification)))
       XCTAssertTrue(enabled(.rc, .available))
       XCTAssertTrue(enabled(.rc, nil))
-      // The channel in use stays chosen whatever it offers.
+      XCTAssertTrue(enabled(.edge, .notPublished))
       XCTAssertTrue(enabled(.testing, .noRelease))
     }
 
@@ -332,20 +332,26 @@
           isSimulation: false, channelResolved: true, sessionCanChangeChannel: true))
     }
 
-    func testEdgePickerIsEnabledWhenSignedCatalogAdmitsThisMacAndNightlyStaysSelectable() {
-      let channels = DeveloperMode.menuChannels(isOn: false, inUse: .testing)
-      XCTAssertEqual(channels, [.stable, .testing, .edge])
+    func testNormalModeShowsStableRCAndNightlyAndDeveloperModeAddsEdgeAllSelectable() {
+      XCTAssertEqual(
+        DeveloperMode.menuChannels(isOn: false, inUse: .testing), [.stable, .rc, .testing])
+      XCTAssertEqual(
+        DeveloperMode.menuChannels(isOn: true, inUse: .testing), [.stable, .rc, .testing, .edge])
       XCTAssertNil(
         PlainLanguage.channelMenuLockReason(
           choosingSystem: false, removalNeedsReview: false, showsRemoval: false,
           isSimulation: false, channelResolved: true, sessionCanChangeChannel: true))
+      XCTAssertTrue(
+        PlainLanguage.channelMenuItemEnabled(.rc, selected: .testing, availability: .available))
+      XCTAssertEqual(
+        PlainLanguage.channelMenuItem(.rc, availability: .available), "Release candidate")
       XCTAssertTrue(
         PlainLanguage.channelMenuItemEnabled(.edge, selected: .testing, availability: .available))
       XCTAssertEqual(PlainLanguage.channelMenuItem(.edge, availability: .available), "Edge")
       XCTAssertTrue(
         PlainLanguage.channelMenuItemEnabled(.testing, selected: .edge, availability: .available))
       XCTAssertEqual(PlainLanguage.channelMenuItem(.testing, availability: .available), "Nightly")
-      XCTAssertFalse(
+      XCTAssertTrue(
         PlainLanguage.channelMenuItemEnabled(.stable, selected: .edge, availability: .noRelease))
       XCTAssertEqual(
         PlainLanguage.channelMenuItem(.stable, availability: .noRelease),

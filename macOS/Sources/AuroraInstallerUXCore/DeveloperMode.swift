@@ -140,18 +140,17 @@
       return nil
     }
 
-    /// The channels everyone sees. Edge is included so proven boards can select
-    /// it directly without turning on Developer mode; release candidates stay
-    /// in Developer mode.
-    public static let everyoneChannels: [ReleaseChannel] = [.stable, .testing, .edge]
+    /// The channels everyone sees: Stable, Release candidate, and Nightly.
+    /// Edge stays a Developer mode option.
+    public static let everyoneChannels: [ReleaseChannel] = [.stable, .rc, .testing]
 
     public static func isDeveloperChannel(_ channel: ReleaseChannel) -> Bool {
       !everyoneChannels.contains(channel)
     }
 
     /// The Release channel menu's items. Outside Developer mode the channel
-    /// in use is still listed, so an existing release-candidate installation
-    /// can be reset or updated from the channel it came from.
+    /// in use is still listed, so an existing Edge installation can be reset
+    /// or updated from the channel it came from.
     public static func menuChannels(isOn: Bool, inUse: ReleaseChannel?) -> [ReleaseChannel] {
       ReleaseChannel.allCases.filter { isOn || !isDeveloperChannel($0) || $0 == inUse }
     }
@@ -185,11 +184,10 @@
         ? AuroraInstallationSelection() : selection
     }
 
-    /// The Mac whose Edge support may make Edge the launch default. Edge is an
-    /// everyone channel, so any Mac listed in `edgeQualification.devices`
-    /// qualifies regardless of Developer mode.
-    public static func edgeDecidingDevice(_ deviceIdentifier: String?, isOn _: Bool) -> String? {
-      deviceIdentifier
+    /// The Mac whose Edge support may make Edge the launch default. Edge is a
+    /// developer channel, so outside Developer mode no Mac does.
+    public static func edgeDecidingDevice(_ deviceIdentifier: String?, isOn: Bool) -> String? {
+      isOn ? deviceIdentifier : nil
     }
   }
 

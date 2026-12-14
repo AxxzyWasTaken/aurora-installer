@@ -132,30 +132,24 @@
         .testing)
       XCTAssertEqual(InstallerSimulationEnvironment.launchChannel, .testing)
 
-      let expected: [(EdgeCatalogCheck, ReleaseChannel, String, Bool)] = [
-        (EdgeCatalogCheck(availability: .available, qualifiesThisMac: true), .edge, "Edge", true),
+      let expected: [(EdgeCatalogCheck, ReleaseChannel, String)] = [
+        (EdgeCatalogCheck(availability: .available, qualifiesThisMac: true), .edge, "Edge"),
         // Listed but not family-qualified: selectable, not the default.
-        (EdgeCatalogCheck(availability: .available), .testing, "Edge", true),
-        (
-          EdgeCatalogCheck(availability: .noRelease), .testing, "Edge (No release)",
-          false
-        ),
+        (EdgeCatalogCheck(availability: .available), .testing, "Edge"),
+        (EdgeCatalogCheck(availability: .noRelease), .testing, "Edge (No release)"),
         (
           EdgeCatalogCheck(
             availability: .modelUnavailable(supportedDeviceIdentifiers: ["apple,j700"])),
-          .testing, "Edge (Not available for this Mac)", false
+          .testing, "Edge (Not available for this Mac)"
         ),
         // A failed check is not "unsupported": Edge stays chosen and selectable.
-        (
-          EdgeCatalogCheck(availability: .checkFailed(.network)), .edge, "Edge (Couldn’t load)",
-          true
-        ),
+        (EdgeCatalogCheck(availability: .checkFailed(.network)), .edge, "Edge (Couldn’t load)"),
         (
           EdgeCatalogCheck(availability: .checkFailed(.verification)), .edge,
-          "Edge (Couldn’t verify)", true
+          "Edge (Couldn’t verify)"
         ),
       ]
-      for (edge, channel, menuItem, edgeSelectable) in expected {
+      for (edge, channel, menuItem) in expected {
         let session = InstallerSession(
           environment: InstallerSimulationEnvironment(scenario: .success, edge: edge, delay: .zero))
         await session.inspect()
@@ -169,10 +163,10 @@
         XCTAssertEqual(decided, channel, menuItem)
         XCTAssertEqual(
           PlainLanguage.channelMenuItem(.edge, availability: edge.availability), menuItem)
-        XCTAssertEqual(
+        XCTAssertTrue(
           PlainLanguage.channelMenuItemEnabled(
             .edge, selected: decided, availability: edge.availability),
-          edgeSelectable, menuItem)
+          menuItem)
       }
 
       // The window's channel is the one the simulated preparation reads.
@@ -209,15 +203,15 @@
             recoveryActive: session.recoveryAccount != nil,
             editingOrPromptActive: session.isEditingSize || session.credentialSheet.context != nil))
 
-        let visible = DeveloperMode.menuChannels(isOn: false, inUse: decided)
-        XCTAssertTrue(visible.contains(.edge))
-        XCTAssertTrue(visible.contains(.testing))
-        XCTAssertTrue(
-          PlainLanguage.channelMenuItemEnabled(
-            .edge, selected: decided, availability: session.channelAvailability[.edge]))
-        XCTAssertTrue(
-          PlainLanguage.channelMenuItemEnabled(
-            .testing, selected: decided, availability: session.channelAvailability[.testing]))
+        let normal = DeveloperMode.menuChannels(isOn: false, inUse: .testing)
+        XCTAssertEqual(normal, [.stable, .rc, .testing])
+        let dev = DeveloperMode.menuChannels(isOn: true, inUse: decided)
+        XCTAssertEqual(dev, ReleaseChannel.allCases)
+        for option in dev {
+          XCTAssertTrue(
+            PlainLanguage.channelMenuItemEnabled(
+              option, selected: decided, availability: session.channelAvailability[option]))
+        }
       }
     }
 

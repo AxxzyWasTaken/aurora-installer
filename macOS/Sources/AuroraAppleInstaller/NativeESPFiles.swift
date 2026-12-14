@@ -146,6 +146,9 @@
       guard !data.isEmpty, UInt64(data.count) <= MachOBootObject.maximumCustomStage2Bytes else {
         throw NativeBootChainError.missingConfinedStage2
       }
+      if executeWindow, UInt64(data.count) > ExecuteWindow.auraSlot {
+        throw NativeBootChainError.confinedStage2TooLarge
+      }
       entries.removeAll { $0.path == stage2Path }
       customStage2Data = data
     }

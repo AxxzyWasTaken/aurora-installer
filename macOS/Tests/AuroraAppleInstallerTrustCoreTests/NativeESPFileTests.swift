@@ -446,6 +446,23 @@
       XCTAssertEqual(entry.identity.sha256, NativeStubFileStore.hash(custom))
     }
 
+    func testCustomStage2RefusesConfinedImageLargerThanExecuteWindowSlot() async throws {
+      var confinedPlan = try await Self.plan(deviceIdentifier: "apple,j700")
+      confinedPlan.executeWindow = true
+      let oversized = Data(repeating: 0x55, count: Int(ExecuteWindow.auraSlot) + 1)
+      XCTAssertThrowsError(try confinedPlan.useCustomStage2(oversized)) { error in
+        XCTAssertEqual(error as? NativeBootChainError, .confinedStage2TooLarge)
+      }
+      let atLimit = Data(repeating: 0x55, count: Int(ExecuteWindow.auraSlot))
+      try confinedPlan.useCustomStage2(atLimit)
+      XCTAssertEqual(confinedPlan.customStage2Data?.count, Int(ExecuteWindow.auraSlot))
+
+      var unconfinedPlan = try await Self.plan(deviceIdentifier: "apple,j700")
+      unconfinedPlan.executeWindow = false
+      try unconfinedPlan.useCustomStage2(oversized)
+      XCTAssertEqual(unconfinedPlan.customStage2Data?.count, oversized.count)
+    }
+
     final class Fixture: @unchecked Sendable {
       let images: NativePayloadImageTests.Fixture
       let plan: NativeESPPayloadPlan

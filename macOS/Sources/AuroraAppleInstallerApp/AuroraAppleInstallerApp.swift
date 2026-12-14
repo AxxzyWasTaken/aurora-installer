@@ -432,7 +432,7 @@ struct AuroraAppleInstallerApp: App {
 
   @ViewBuilder
   private var selectedInstallerContent: some View {
-    #if DEBUG
+    #if DEBUG || AURORA_PLAYGROUND
       let selectedChannel = isSimulation ? simulation.channel : channel
     #else
       let selectedChannel = channel
@@ -812,6 +812,7 @@ struct AuroraAppleInstallerApp: App {
   /// starts again from the regular defaults.
   private func setDeveloperMode(_ on: Bool) {
     guard on != developerMode, canToggleDeveloperMode else { return }
+    let usedDeveloperOverrides = !on && DeveloperMode.shared.hasActiveOverrides
     developerMode = on
     developerChoosesDistribution = false
     DeveloperMode.shared.isOn = on
@@ -826,7 +827,8 @@ struct AuroraAppleInstallerApp: App {
     let regular = DeveloperMode.selectionAfterLeaving(selection)
     let changedSelection = regular != selection
     selection = regular
-    guard usedDeveloperChannel || changedSelection || usedStubOverride else { return }
+    guard usedDeveloperChannel || changedSelection || usedStubOverride || usedDeveloperOverrides
+    else { return }
     if usedDeveloperChannel { channelCheck = UUID() }
     if !choosingSystem {
       liveSession?.cancelPrefetchOnQuit()

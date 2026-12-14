@@ -143,7 +143,7 @@ struct InstallerAboutCommands: Commands {
 }
 
 #Preview("About, Aurora") {
-  InstallerAboutView(shortVersion: "0.1", buildVersion: "2611301059")
+  InstallerAboutView(shortVersion: "0.2.0", buildVersion: "2611301059")
 }
 
 #Preview("About, Omarchy") {

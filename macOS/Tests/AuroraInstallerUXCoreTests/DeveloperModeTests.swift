@@ -95,6 +95,35 @@
       XCTAssertNil(mode.customStage2Path, "turning it off forgets Stage 2")
     }
 
+    func testHasActiveOverridesTracksEverySetupOverrideAndClearsOnOff() {
+      let mode = DeveloperMode()
+      XCTAssertFalse(mode.hasActiveOverrides)
+      mode.isOn = true
+      XCTAssertFalse(mode.hasActiveOverrides)
+      mode.installMode = .installWithProxyMarker
+      XCTAssertTrue(mode.hasActiveOverrides)
+      mode.isOn = false
+      XCTAssertFalse(mode.hasActiveOverrides)
+
+      mode.isOn = true
+      mode.stubName = "Aurora Lab"
+      XCTAssertTrue(mode.hasActiveOverrides)
+      mode.isOn = false
+      XCTAssertFalse(mode.hasActiveOverrides)
+
+      mode.isOn = true
+      mode.customStage1Path = "/tmp/aura.macho"
+      XCTAssertTrue(mode.hasActiveOverrides)
+      mode.isOn = false
+      XCTAssertFalse(mode.hasActiveOverrides)
+
+      mode.isOn = true
+      mode.customStage2Path = "/tmp/boot.bin"
+      XCTAssertTrue(mode.hasActiveOverrides)
+      mode.isOn = false
+      XCTAssertFalse(mode.hasActiveOverrides)
+    }
+
     func testTheModeIsNeverSaved() {
       XCTAssertFalse(DeveloperMode().isOn)
       let defaults = UserDefaults.standard.dictionaryRepresentation().keys

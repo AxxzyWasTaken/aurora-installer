@@ -415,6 +415,10 @@ struct LiveDeveloperSetup: DeveloperSetupBackend {
         refusal: (error as? NativeStubOverrideError)?.message ?? "\(error)",
         caution: nil, needsConfirm: false)
     }
+    if NativeStubOverride.isVersionBelowMinimum(choice.version, deviceIdentifier: device) {
+      return DeveloperStubCheck(
+        refusal: PlainLanguage.developerStubRefusal(requested), caution: nil, needsConfirm: false)
+    }
     let qualified = NativeStubOverride.isListedForThisBoard(choice, deviceIdentifier: device)
     let caution =
       qualified

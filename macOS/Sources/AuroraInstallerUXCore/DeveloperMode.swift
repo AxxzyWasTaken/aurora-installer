@@ -44,6 +44,16 @@
       }
     }
 
+    /// Whether any Developer setup override (stub, boot mode, stub name, or
+    /// custom Stage 1/2) is active while Developer mode is on.
+    public var hasActiveOverrides: Bool {
+      lock.withLock {
+        on
+          && (stub != nil || mode != nil || customStubName != nil || stage1Path != nil
+            || stage2Path != nil)
+      }
+    }
+
     /// The Developer boot mode chosen in Developer setup, or `nil` outside
     /// Developer mode.
     public var installMode: DeveloperInstallMode? {

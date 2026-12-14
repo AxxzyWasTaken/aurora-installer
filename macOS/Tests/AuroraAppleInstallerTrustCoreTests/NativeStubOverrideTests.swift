@@ -11,10 +11,14 @@
         chipID: 0x6040, bootVersion: "mBoot-18000.161.10", macOSVersion: "26.6.2",
         recoveryVersion: "25.7.83.0.0,0")
       let preview = try XCTUnwrap(NativeStubOverride.boardPolicy(for: board, hardware: nil))
+      XCTAssertEqual(preview.minimumVersion, "15.1")
       XCTAssertEqual(preview.defaultChoice?.version, "27.2")
       let live = try XCTUnwrap(NativeStubOverride.boardPolicy(for: board, hardware: older))
       XCTAssertNil(live.defaultChoice)
       XCTAssertEqual(live.minimumVersion, preview.minimumVersion)
+      XCTAssertFalse(NativeStubOverride.isVersionBelowMinimum("26.6.2", deviceIdentifier: board))
+      XCTAssertFalse(NativeStubOverride.isVersionBelowMinimum("15.1", deviceIdentifier: board))
+      XCTAssertTrue(NativeStubOverride.isVersionBelowMinimum("14.8.3", deviceIdentifier: board))
     }
 
     private let neo = NativeInspectionHardware(

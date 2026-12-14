@@ -182,15 +182,11 @@
       else { return nil }
       let model = String(deviceIdentifier.dropFirst(6))
       guard let device = policy.devices[model], !device.expert else { return nil }
-      let chipMin = liveHardware.flatMap { policy.chipMinimum[String($0.chipID)] }
-      let minimum: String
-      if let chipMin,
-        (try? NativeInspectionPolicy.Version.atLeast(chipMin, device.minimum)) == true
-      {
-        minimum = chipMin
-      } else {
-        minimum = device.minimum
-      }
+      let chipMin = liveHardware.flatMap { policy.chipMinimum[String($0.chipID)] } ?? device.minimum
+      guard
+        let minimum = try? policy.hardwareMinimum(chip: chipMin, device: device),
+        let defaultFloor = try? policy.defaultMinimum(chip: chipMin, device: device)
+      else { return nil }
       let candidates = policy.firmware.filter { entry in
         guard !entry.expert,
           (try? NativeInspectionPolicy.Version.atLeast(entry.version, minimum)) == true
@@ -216,7 +212,11 @@
       // A host shortfall can leave older choices available for an explicit
       // override. Selecting Default sends no override, so never promise one
       // of those versions when the board's usual default is unavailable.
-      let preferred = candidates.last { $0.models?.contains(model) ?? true }?.stubChoice
+      let preferred =
+        candidates.last {
+          ($0.models?.contains(model) ?? true)
+            && (try? NativeInspectionPolicy.Version.atLeast($0.version, defaultFloor)) == true
+        }?.stubChoice
       let defaultChoice = preferred.flatMap { qualifiedChoices.contains($0) ? $0 : nil }
       let edgeEntry = eligible.last { entry in
         entry.version == "27.2"
@@ -225,7 +225,7 @@
       let edgeChoice = edgeEntry.map {
         StubOverrideChoice(version: $0.version, build: $0.build)
       }
-      let defaultVersion = defaultChoice?.version ?? minimum
+      let defaultVersion = defaultChoice?.version ?? defaultFloor
       let stubBytes: UInt64 =
         (try? NativeInspectionPolicy.Version.atLeast(defaultVersion, "26.0")) == true
         ? 5_999_951_872 : 2_499_805_184

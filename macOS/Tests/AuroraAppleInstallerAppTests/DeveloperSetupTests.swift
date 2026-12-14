@@ -36,6 +36,11 @@
       XCTAssertEqual(j704.stubOptions.map(\.title), ["27.2 (Qualified Default)", "Custom"])
       XCTAssertEqual(j704.defaultStubSize, "6.0 GB")
 
+      // M4 Pro (apple,j616s): hardware launch 15.1, qualified default 27.2, 6.0 GB stub.
+      let j616s = SimulatedDeveloperSetup(deviceIdentifier: "apple,j616s")
+      XCTAssertEqual(j616s.stubOptions.map(\.title), ["27.2 (Qualified Default)", "Custom"])
+      XCTAssertEqual(j616s.defaultStubSize, "6.0 GB")
+
       // Live backend also uses the board policy when given a board id, and ends in Custom.
       let liveNeo = LiveDeveloperSetup(deviceIdentifier: "apple,j700")
       XCTAssertEqual(
@@ -105,6 +110,18 @@
       // A build identifier ("24D60") has no numeric major to judge; it only needs the tick.
       let build = await backend.check(request(.custom, custom: "24D60"))
       XCTAssertEqual(build, DeveloperStubCheck(refusal: nil, caution: nil, needsConfirm: true))
+    }
+
+    func testJ616sCustomStubHonorsHardwareLaunchMinimumWhileKeeping272Default() async {
+      let backend = SimulatedDeveloperSetup(deviceIdentifier: "apple,j616s")
+      for allowed in ["26.6.2", "15.1"] {
+        let check = await backend.check(request(.custom, custom: allowed))
+        XCTAssertNil(check.refusal, allowed)
+        XCTAssertEqual(check.caution, PlainLanguage.developerStubCaution, allowed)
+        XCTAssertTrue(check.needsConfirm, allowed)
+      }
+      let refused = await backend.check(request(.custom, custom: "14.8.3"))
+      XCTAssertEqual(refused.refusal, PlainLanguage.developerStubRefusal("14.8.3"))
     }
 
     func testTheLiveCheckAsksForTheTickOnEveryPickButTheDefault() async throws {

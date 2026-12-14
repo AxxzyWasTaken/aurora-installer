@@ -285,7 +285,8 @@
           },
           "j700": {
             "expert": false,
-            "minimum": "26.6"
+            "minimum": "26.6",
+            "requiredDefaultBuild": "26B123"
           },
           "j704": {
             "expert": false,
@@ -547,6 +548,7 @@
               "j616s",
               "j623",
               "j624",
+              "j700",
               "j704",
               "j713",
               "j714c",

@@ -66,8 +66,8 @@
           "j413", "j414c", "j414s", "j415", "j416c", "j416s", "j433", "j434", "j456", "j457",
           "j473", "j474s", "j475c", "j475d", "j493", "j504", "j514c", "j514m", "j514s", "j516c",
           "j516m", "j516s", "j575c", "j575d", "j604", "j613", "j614c", "j614s", "j615", "j616c",
-          "j616s", "j623", "j624", "j704", "j713", "j714c", "j714s", "j715", "j716c", "j716s",
-          "j773g", "j773s", "j775c", "j775d", "j813", "j815", "j873g", "j873s",
+          "j616s", "j623", "j624", "j700", "j704", "j713", "j714c", "j714s", "j715", "j716c",
+          "j716s", "j773g", "j773s", "j775c", "j775d", "j813", "j815", "j873g", "j873s",
         ])
       // It is last, so it wins wherever a board qualifies for it.
       XCTAssertEqual(sealed.firmware.last?.pin?.build, Self.build)

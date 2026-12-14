@@ -185,7 +185,8 @@
       assertUpdate(
         .macOSUpdateRequired(version: "26.6.2"),
         try choose("apple,j700", neo, supported: ["26.6.2"]))
-      XCTAssertEqual(try choose("apple,j700", neo, supported: nil).version, "26.6")
+      assertUpdate(
+        .macOSUpdateRequired(version: "27.2"), try choose("apple,j700", neo, supported: nil))
       let updatedNeo = NativeInspectionHardware(
         chipID: 0x8140, bootVersion: "mBoot-18000.161.10", macOSVersion: "26.6.2",
         recoveryVersion: "25.7.83.0.0,0")

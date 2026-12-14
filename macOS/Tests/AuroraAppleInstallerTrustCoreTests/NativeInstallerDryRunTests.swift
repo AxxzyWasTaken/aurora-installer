@@ -270,7 +270,14 @@
 
     func testNeoUsesTheLargeStubAndCustomBootArguments() async throws {
       let result = try await run(
-        machine(device: "apple,j700", chip: 0x8140, macOS: "26.6.2", boot: "mBoot-18000.161.10"))
+        machine(
+          device: "apple,j700", chip: 0x8140, macOS: "27.2", boot: "mBoot-20457.41.3",
+          recovery: "26.2.123.0.0,0"))
+      let firmware = try XCTUnwrap(result["firmware"] as? [String: Any])
+      XCTAssertEqual(firmware["version"] as? String, "27.2")
+      XCTAssertEqual(
+        (firmware["source_url"] as? String)?.hasSuffix("UniversalMac_27.2_26B123_Restore.ipsw"),
+        true)
       XCTAssertEqual(result["supported"] as? Bool, true)
       XCTAssertEqual(result["inspection_stub_bytes"] as? UInt64, 5_999_951_872)
       XCTAssertEqual(result["one_true_recovery_boot_policy"] as? [String], ["-nca"])

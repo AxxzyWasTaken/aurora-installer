@@ -14,11 +14,11 @@ macOS 27.2 (26B123) and 27.2.1 (26B131) report the same iBoot version, `mBoot-20
 
 `NativeFirmwareSelection` carries the pin to `NativeStubFilePlan`, which refuses a mismatch as `pinnedSourceMismatch` before any disk change ("Apple's server returned a different macOS restore image than build 26B123. Nothing on the disk changed."). Entries without a pin behave as before.
 
-Fresh installs on the 58 models listed for the universal 27.2 restore image use `UniversalMac_27.2_26B123_Restore.ipsw` (25,595,669,503 bytes). The host needs macOS 27.2, boot firmware `mBoot-20457.41.3` and Recovery `26.2.123.0.0,0` or newer. Older hosts get an update prompt. On an up-to-date Mac the installer identifies a shortfall in boot firmware or Recovery.
+Fresh installs on the 59 models listed for the universal 27.2 restore image use `UniversalMac_27.2_26B123_Restore.ipsw` (25,595,669,503 bytes). The host needs macOS 27.2, boot firmware `mBoot-20457.41.3` and Recovery `26.2.123.0.0,0` or newer. Older hosts get an update prompt. On an up-to-date Mac the installer identifies a shortfall in boot firmware or Recovery.
 
 The device minimum still applies to all fresh installs. Where earlier builds remain usable, `requiredDefaultBuild` selects the pin when the release offers it. This leaves older release metadata, explicit expert overrides and the existing installation path under their own checks. For example, a release restricted to 26.6.2 can still offer J613 build 25G83.
 
-J804 and J833ct use 26B7124. K114c, K114s, K116c and K116s use 26B8125. J700 keeps its existing choices because its sealed camera and radio recipe covers 25G83 and lacks a matching 26B123 source.
+J804 and J833ct use 26B7124. K114c, K114s, K116c and K116s use 26B8125. J700 uses 26B123 for both its default stub and its sealed camera and radio recipe. The earlier Neo upgrade to 27.2 establishes the stub boot result. The updated peripheral set still needs a fresh device test.
 
 ### Which boards
 

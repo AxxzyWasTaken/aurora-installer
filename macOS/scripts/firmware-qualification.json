@@ -72,6 +72,13 @@
           ],
           "evidence": "https://github.com/aurora-silicon/linux/commit/5c54ae5ad2231652c146d6d45f2e52a2fef6b952"
         },
+        "j700": {
+          "kernel": "7.3.0 (735485e60c8c)",
+          "distributions": [
+            "fedora"
+          ],
+          "evidence": "https://github.com/aurora-silicon/hardware-validation/blob/2342fc8a8461e881d0f325228eac58271675214e/evidence/j700/20261214-mesa-aurora-comparison.md#L5"
+        },
         "j713": {
           "kernel": "7.3.0-53 (1675a62307d2)",
           "distributions": [

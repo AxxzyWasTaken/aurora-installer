@@ -548,6 +548,10 @@
      "chip_id": "0x8132",
      "n1_images": 0
     },
+    "j700": {
+     "chip_id": "0x8140",
+     "n1_images": 0
+    },
     "j704": {
      "chip_id": "0x8142",
      "n1_images": 0

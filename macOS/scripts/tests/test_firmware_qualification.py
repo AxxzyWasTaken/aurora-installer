@@ -145,7 +145,7 @@ class FirmwareQualificationTests(unittest.TestCase):
         record = self.record['pins']['26B123']
         self.assertEqual(
             set(record['boards']),
-            {'j274', 'j313', 'j413', 'j473', 'j514s', 'j615', 'j616s', 'j713', 'j813'},
+            {'j274', 'j313', 'j413', 'j473', 'j514s', 'j615', 'j616s', 'j700', 'j713', 'j813'},
         )
         self.assertEqual({board: proof['manifest_identity']['board_id']
                           for board, proof in record['experimental_boards'].items()}, expected)
@@ -157,12 +157,11 @@ class FirmwareQualificationTests(unittest.TestCase):
                     if '26B8125' in entry['sourceURL'])
         self.assertEqual(set(oled['models']), {'k114c', 'k114s', 'k116c', 'k116s'})
 
-    def test_each_272_board_has_one_required_default(self):
+    def test_every_supported_mac_has_one_required_default_on_272(self):
         devices = self.policy['devices']
         supported = {item[6:] for item in json.loads(SUPPORTED.read_text())['supported']}
         rows = [f for f in self.policy['firmware'] if f['version'] == '27.2' and not f['expert']]
-        # The Neo still requires the separate 25G83 peripheral recipe.
-        self.assertCountEqual([b for row in rows for b in row['models']], sorted(supported - {'j700'}))
+        self.assertCountEqual([b for row in rows for b in row['models']], sorted(supported))
         for row in rows:
             for board in row['models']:
                 device = devices[board]

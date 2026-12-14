@@ -27,3 +27,16 @@ Before entering Recovery, `sudo aurora-upgrade --cancel` can restore the staged 
 ## Evidence boundary
 
 A 13.5 to 27.2 conversion on an M1 Pro preserved the original group and booted Linux after policy renewal and two owner-led Recovery visits. It used a test build, manual preparation of free space, owner records and a local launcher. The trial temporarily selected a fallback and restored the target default before the first Recovery visit. That exception required an owner present to recover the machine. It is unsafe for unattended use. This run does not establish compatibility for another firmware generation or qualify the shipping installer.
+
+## Check Wi-Fi and Bluetooth after the upgrade
+
+Linux can report the new startup firmware while the radio drivers still use files from the previous release. On systems with [Aurora's radio firmware service](../tools/wifi-firmware/README.md), connect to the network and check the log for the current boot.
+
+```sh
+sudo journalctl -b -u aurora-wifi-firmware.service --no-pager
+```
+
+- **New files staged for the next boot.** Let the service finish. Verify that the intended startup volume is selected and safe to boot, save your work and restart normally. Check the log again. Avoid reloading radio drivers in a running session, especially over Wi-Fi.
+- **Drivers started with the new files.** Test Wi-Fi and Bluetooth. If the service also confirms that the EFI system partition is current, leave its files in place. A message about the files on disk alone cannot confirm what the running drivers loaded.
+- **Deferred, failed or restored previous files.** Keep the backups and the service log. A deferred download can retry on a later boot with network access. If the service reports a failure or restores files, resolve that result before treating the radios as upgraded.
+- **No service or no log.** Follow the distribution's firmware verification procedure. Radio readiness is still unknown.

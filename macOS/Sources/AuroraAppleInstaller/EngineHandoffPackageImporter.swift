@@ -165,9 +165,9 @@
         package.restoreImageURL
           == package.packageURL.appendingPathComponent(manifest.restoreImage.fileName),
         package.customStage1URL
-          == manifest.customStage1.map { package.packageURL.appendingPathComponent($0.fileName) },
+          == manifest.customStage1.map({ package.packageURL.appendingPathComponent($0.fileName) }),
         package.customStage2URL
-          == manifest.customStage2.map { package.packageURL.appendingPathComponent($0.fileName) },
+          == manifest.customStage2.map({ package.packageURL.appendingPathComponent($0.fileName) }),
         identity.repairManifestDigest == nil
       else { throw EngineHandoffImportError.bindingMismatch }
       if intent == .reinstall {
@@ -925,12 +925,11 @@
     let customStage2: ImportedArtifactRecord?
 
     var artifacts: [ImportedArtifactRecord] {
-      [metadata, payload, restoreImage]
-        + (engine.map { [$0] } ?? [])
-        + (repairManifest.map { [$0] } ?? [])
-        + (recoveryTemplate.map { [$0] } ?? [])
-        + (customStage1.map { [$0] } ?? [])
-        + (customStage2.map { [$0] } ?? [])
+      var list = [metadata, payload, restoreImage]
+      for optional in [engine, repairManifest, recoveryTemplate, customStage1, customStage2] {
+        if let record = optional { list.append(record) }
+      }
+      return list
     }
 
     enum CodingKeys: String, CodingKey {

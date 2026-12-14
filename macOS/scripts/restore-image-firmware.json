@@ -338,20 +338,12 @@
      "chip_id": "0x8122",
      "n1_images": 0
     },
-    "j514c": {
-     "chip_id": "0x6031",
-     "n1_images": 0
-    },
     "j514m": {
      "chip_id": "0x6034",
      "n1_images": 0
     },
     "j514s": {
      "chip_id": "0x6030",
-     "n1_images": 0
-    },
-    "j516c": {
-     "chip_id": "0x6031",
      "n1_images": 0
     },
     "j516m": {
@@ -408,8 +400,16 @@
      "chip_id": "0x8112",
      "n1_images": 0
     },
+    "j514c": {
+     "chip_id": "0x6031",
+     "n1_images": 0
+    },
     "j514s": {
      "chip_id": "0x6030",
+     "n1_images": 0
+    },
+    "j516c": {
+     "chip_id": "0x6031",
      "n1_images": 0
     },
     "j516s": {

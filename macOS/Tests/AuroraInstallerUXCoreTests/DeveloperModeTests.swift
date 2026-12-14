@@ -35,12 +35,15 @@
     }
 
     func testTheChooserHidesDeveloperOnlyDistributions() {
+      XCTAssertEqual(DeveloperMode.developerOnlyDistributions, [])
       for distribution in DeveloperMode.developerOnlyDistributions {
-        XCTAssertFalse(DeveloperMode.distributions(isOn: false).contains(distribution))
-        XCTAssertTrue(DeveloperMode.distributions(isOn: true).contains(distribution))
+        XCTAssertFalse(
+          DeveloperMode.distributions(isOn: false).map(\.distribution).contains(distribution))
+        XCTAssertTrue(
+          DeveloperMode.distributions(isOn: true).map(\.distribution).contains(distribution))
       }
-      XCTAssertTrue(DeveloperMode.distributions(isOn: false).contains(.debian))
-      XCTAssertEqual(DeveloperMode.distributions(isOn: true), AuroraDistribution.installable)
+      XCTAssertTrue(DeveloperMode.distributions(isOn: false).map(\.distribution).contains(.debian))
+      XCTAssertEqual(DeveloperMode.distributions(isOn: true), DistributionRegistry.installable)
       let regular = AuroraInstallationSelection()
       XCTAssertEqual(DeveloperMode.selectionAfterLeaving(regular), regular)
       let debian = AuroraInstallationSelection(distribution: .debian, desktop: .minimal)

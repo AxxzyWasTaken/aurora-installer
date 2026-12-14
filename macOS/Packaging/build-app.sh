@@ -31,6 +31,27 @@ build_jobs="${AURORA_BUILD_JOBS:-10}"
   || fail "AURORA_BUILD_JOBS must be a positive integer"
 export CARGO_BUILD_JOBS="$build_jobs"
 
+# The front end (Package.swift reads the same variable): its artwork under
+# Resources/Flavours/<Name>/ and its icon.
+export AURORA_FLAVOUR="${AURORA_FLAVOUR:-aurora}"
+case $AURORA_FLAVOUR in
+  aurora)
+    flavour_resources=""
+    app_icon="$script_directory/AuroraInstaller.icns"
+    ;;
+  omarchy)
+    flavour_resources="$package_directory/Resources/Flavours/Omarchy"
+    app_icon="$flavour_resources/OmarchyInstaller.icns"
+    ;;
+  *)
+    fail "AURORA_FLAVOUR must be aurora or omarchy"
+    ;;
+esac
+[[ -z $flavour_resources || -d $flavour_resources ]] \
+  || fail "flavour resources are missing: $flavour_resources"
+[[ -f $app_icon ]] || fail "flavour icon is missing: $app_icon"
+app_icon_name="$(basename "$app_icon" .icns)"
+
 export AURORA_ENABLE_OMARCHY="${AURORA_ENABLE_OMARCHY-0}"
 [[ $AURORA_ENABLE_OMARCHY == "0" || $AURORA_ENABLE_OMARCHY == "1" ]] \
   || fail "AURORA_ENABLE_OMARCHY must be 0 or 1"
@@ -325,8 +346,13 @@ for asset in "$package_directory"/Resources/*.png; do
 done
 /usr/bin/ditto "$package_directory/Resources/BrandSources" "$resources/BrandSources"
 /usr/bin/ditto "$package_directory/Resources/DistributionLogos" "$resources/DistributionLogos"
-/usr/bin/ditto "$package_directory/Resources/OmarchyI18n" "$resources/OmarchyI18n"
-/usr/bin/ditto "$package_directory/Resources/Flavours/Omarchy" "$resources/Flavours/Omarchy"
+if [[ -d "$package_directory/Resources/OmarchyI18n" ]]; then
+  /usr/bin/ditto "$package_directory/Resources/OmarchyI18n" "$resources/OmarchyI18n"
+fi
+if [[ -n $flavour_resources ]]; then
+  # OmarchyResources.subdirectory: Contents/Resources/Flavours/<Name>/.
+  /usr/bin/ditto "$flavour_resources" "$resources/Flavours/$(basename "$flavour_resources")"
+fi
 install -m 0444 "$package_directory/Design/Assets/MacBookPowerButton.png" "$resources/MacBookPowerButton.png"
 install -m 0444 "$package_directory/Design/Assets/MacDesktopPowerButton.png" "$resources/MacDesktopPowerButton.png"
 mkdir -p "$resources/RecoveryTemplate"
@@ -342,9 +368,7 @@ if [[ $sealed_catalog_available == "true" ]]; then
     "$sealed_catalog_signature" \
     "$resources/Release/catalog.json.sig"
 fi
-install -m 0444 \
-  "$script_directory/AuroraInstaller.icns" \
-  "$resources/AuroraInstaller.icns"
+install -m 0444 "$app_icon" "$resources/$app_icon_name.icns"
 install -m 0444 "$script_directory/Info.plist" "$contents/Info.plist"
 install -m 0444 \
   "$script_directory/helper-daemon.plist" \
@@ -354,6 +378,7 @@ chmod 0644 "$contents/Info.plist"
 chmod 0644 "$contents/Library/LaunchDaemons/$daemon_plist_name"
 plutil -replace CFBundleShortVersionString \
   -string "$marketing_version" "$contents/Info.plist"
+plutil -replace CFBundleIconFile -string "$app_icon_name" "$contents/Info.plist"
 if [[ ${AURORA_PRIVATE_PLAIN_TEST:-0} == "1" ]]; then
   plutil -insert AuroraPrivatePlainTest -bool true "$contents/Info.plist"
 fi

@@ -8,6 +8,8 @@ export AURORA_RECOVERY_BUILD="$MODE"
 APP="$OUT/Aurora Installer.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp Resources/AuroraLogo.png "$APP/Contents/Resources/AuroraLogo.png"
+# The Omarchy flavour's masthead mark (install-config "flavour": "omarchy").
+cp ../Resources/DistributionLogos/omarchy.png "$APP/Contents/Resources/OmarchyLogo.png"
 cp ../Packaging/AuroraInstaller.icns "$APP/Contents/Resources/AuroraInstaller.icns"
 if [[ $MODE == "preview" ]]; then
   cp ../Packaging/DistributionIcons/aurora.icns "$APP/Contents/Resources/"

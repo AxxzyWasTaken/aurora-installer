@@ -5,35 +5,29 @@
   @testable import AuroraInstallerUXCore
 
   final class DeveloperModeTests: XCTestCase {
-    func testRegularUsersSeeStableReleaseCandidateAndNightly() {
-      XCTAssertEqual(
-        DeveloperMode.menuChannels(isOn: false, inUse: .testing), [.stable, .rc, .testing])
-      XCTAssertEqual(
-        DeveloperMode.menuChannels(isOn: false, inUse: nil), [.stable, .rc, .testing])
-      XCTAssertEqual(
-        DeveloperMode.menuChannels(isOn: true, inUse: .testing), ReleaseChannel.allCases)
+    func testRegularUsersSeeAllFourChannelsInOrder() {
+      let expected: [ReleaseChannel] = [.stable, .rc, .testing, .edge]
+      XCTAssertEqual(DeveloperMode.menuChannels(isOn: false, inUse: .testing), expected)
+      XCTAssertEqual(DeveloperMode.menuChannels(isOn: false, inUse: nil), expected)
+      XCTAssertEqual(DeveloperMode.menuChannels(isOn: true, inUse: .testing), expected)
+      XCTAssertEqual(DeveloperMode.menuChannels(isOn: false, inUse: .edge), expected)
     }
 
-    func testAnExistingEdgeInstallationStillShowsItsChannel() {
-      XCTAssertEqual(
-        DeveloperMode.menuChannels(isOn: false, inUse: .edge), ReleaseChannel.allCases)
-    }
-
-    func testTurningItOffDropsEdgePickAndKeepsNormalChannels() {
-      XCTAssertNil(DeveloperMode.choiceAfterLeaving(.edge))
+    func testTurningItOffKeepsEveryPublicChannelPick() {
       XCTAssertNil(DeveloperMode.choiceAfterLeaving(nil))
-      XCTAssertEqual(DeveloperMode.choiceAfterLeaving(.stable), .stable)
-      XCTAssertEqual(DeveloperMode.choiceAfterLeaving(.rc), .rc)
-      XCTAssertEqual(DeveloperMode.choiceAfterLeaving(.testing), .testing)
+      for channel in ReleaseChannel.allCases {
+        XCTAssertFalse(DeveloperMode.isDeveloperChannel(channel))
+        XCTAssertEqual(DeveloperMode.choiceAfterLeaving(channel), channel)
+      }
     }
 
-    func testEdgeDecidesTheDefaultOnlyInDeveloperMode() {
-      XCTAssertNil(DeveloperMode.edgeDecidingDevice("apple,j700", isOn: false))
+    func testEdgeDecidesTheDefaultWithoutDeveloperMode() {
+      XCTAssertEqual(DeveloperMode.edgeDecidingDevice("apple,j700", isOn: false), "apple,j700")
       XCTAssertEqual(DeveloperMode.edgeDecidingDevice("apple,j700", isOn: true), "apple,j700")
+      XCTAssertNil(DeveloperMode.edgeDecidingDevice(nil, isOn: false))
     }
 
-    func testAMacWithoutDeveloperModeReadsTheBundledDefault() async {
-      // With no Mac to decide from, the Edge check never runs.
+    func testAMacWithoutDeveloperModeStillResolvesExplicitOrDefaultChannel() async {
       let preference = ReleaseChannelPreference(
         store: ReleaseChannelPreference.Store(),
         deviceIdentifier: DeveloperMode.edgeDecidingDevice("apple,j700", isOn: false))

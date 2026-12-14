@@ -435,10 +435,10 @@
     public static let doneHeadline = "Aurora is installed"
     public static let startOver = "Start over"
     public static let downloadInstaller = "Download installer"
-    public static let rcBadge = "Release candidate"
+    public static let rcBadge = "Beta"
     public static let channelMenuTitle = "Release channel"
     public static let channelStable = "Stable"
-    public static let channelRC = "Release candidate"
+    public static let channelRC = "Beta"
     public static let channelNightly = "Nightly"
     public static let channelEdge = "Edge"
     public static let channelEdgeNotPublished = "No release"
@@ -454,9 +454,9 @@
     public static let developerModeBadge = "Developer mode"
     public static let developerModeLeave = "Turn off"
     public static let developerModeBadgeHelp =
-      "Shows Edge and other expert options. Press Command-D to turn it off."
+      "Shows expert options such as macOS stub overrides. Press Command-D to turn it off."
     public static let developerModeOnLog =
-      "Developer mode is on. Edge and expert options are shown."
+      "Developer mode is on. Expert options are shown."
     public static let developerModeOffLog =
       "Developer mode is off. Developer-only choices were reset to their defaults."
     public static let developerStubMenuTitle = "macOS Stub"

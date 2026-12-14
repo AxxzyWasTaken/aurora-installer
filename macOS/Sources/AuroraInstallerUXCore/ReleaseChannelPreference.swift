@@ -4,8 +4,7 @@
 
   /// Holds which release channel this run of the app reads.
   ///
-  /// A choice from the Release channel menu wins. Otherwise, in Developer mode
-  /// only, each distribution
+  /// A choice from the Release channel menu wins. Otherwise, each distribution
   /// profile's default for a new installation is decided once per launch from
   /// that profile's verified Edge catalog: Edge where it admits this Mac and
   /// lists it as family-qualified (its chip family passed the Edge rows on a
@@ -93,9 +92,10 @@
     private let store: Store
     private let deviceIdentifier: String?
 
-    /// Edge is a developer channel: outside Developer mode no Mac's Edge
-    /// support decides the default, so a new installation reads the bundled
-    /// default (Nightly) unless a developer picks another channel.
+    /// Resolves launch defaults against this Mac's hardware identifier for the
+    /// standard build (Edge where `edgeQualification.devices` qualifies this
+    /// Mac, keeping Edge provisionally on check failure so preparing retries,
+    /// and the bundled Nightly default otherwise).
     public init(store: Store = processStore) {
       self.init(
         store: store,

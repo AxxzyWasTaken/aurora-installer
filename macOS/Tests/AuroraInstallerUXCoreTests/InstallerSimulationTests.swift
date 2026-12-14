@@ -203,11 +203,11 @@
             recoveryActive: session.recoveryAccount != nil,
             editingOrPromptActive: session.isEditingSize || session.credentialSheet.context != nil))
 
-        let normal = DeveloperMode.menuChannels(isOn: false, inUse: .testing)
-        XCTAssertEqual(normal, [.stable, .rc, .testing])
-        let dev = DeveloperMode.menuChannels(isOn: true, inUse: decided)
-        XCTAssertEqual(dev, ReleaseChannel.allCases)
-        for option in dev {
+        let visible = DeveloperMode.menuChannels(isOn: false, inUse: decided)
+        XCTAssertEqual(visible, [.stable, .rc, .testing, .edge])
+        XCTAssertEqual(
+          visible.map(PlainLanguage.badge(for:)), ["Stable", "Beta", "Nightly", "Edge"])
+        for option in visible {
           XCTAssertTrue(
             PlainLanguage.channelMenuItemEnabled(
               option, selected: decided, availability: session.channelAvailability[option]))

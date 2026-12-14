@@ -165,7 +165,7 @@
 
     func testChannelBadgesNameEveryChannel() {
       XCTAssertEqual(PlainLanguage.badge(for: .stable), "Stable")
-      XCTAssertEqual(PlainLanguage.badge(for: .rc), "Release candidate")
+      XCTAssertEqual(PlainLanguage.badge(for: .rc), "Beta")
       XCTAssertEqual(PlainLanguage.badge(for: .testing), "Nightly")
       XCTAssertEqual(PlainLanguage.badge(for: .edge), "Edge")
     }
@@ -179,13 +179,13 @@
       XCTAssertEqual(
         PlainLanguage.channelMenuItem(
           .rc, availability: .modelUnavailable(supportedDeviceIdentifiers: ["apple,j274"])),
-        "Release candidate (Not available for this Mac)")
+        "Beta (Not available for this Mac)")
       XCTAssertEqual(
         PlainLanguage.channelMenuItem(.rc, availability: .checkFailed(.network)),
-        "Release candidate (Couldn’t load)")
+        "Beta (Couldn’t load)")
       XCTAssertEqual(
         PlainLanguage.channelMenuItem(.rc, availability: .checkFailed(.verification)),
-        "Release candidate (Couldn’t verify)")
+        "Beta (Couldn’t verify)")
     }
 
     func testUnpublishedEdgeIsClearlyNamedAndStaysSelectable() {
@@ -222,13 +222,13 @@
       }
       XCTAssertEqual(label(.testing, existing: false), "Nightly")
       XCTAssertEqual(label(.edge, existing: false), "Edge")
-      XCTAssertEqual(label(.rc, existing: false), "Release candidate")
+      XCTAssertEqual(label(.rc, existing: false), "Beta")
       XCTAssertNil(label(.stable, existing: false))
       XCTAssertNil(label(nil, existing: false))
       XCTAssertEqual(label(.testing, existing: true), "Nightly")
       XCTAssertEqual(label(.edge, existing: true), "Edge")
       XCTAssertEqual(label(.stable, existing: true), "Stable")
-      XCTAssertEqual(label(.rc, existing: true), "Release candidate")
+      XCTAssertEqual(label(.rc, existing: true), "Beta")
       XCTAssertNil(label(nil, existing: true))
     }
 
@@ -332,19 +332,17 @@
           isSimulation: false, channelResolved: true, sessionCanChangeChannel: true))
     }
 
-    func testNormalModeShowsStableRCAndNightlyAndDeveloperModeAddsEdgeAllSelectable() {
-      XCTAssertEqual(
-        DeveloperMode.menuChannels(isOn: false, inUse: .testing), [.stable, .rc, .testing])
-      XCTAssertEqual(
-        DeveloperMode.menuChannels(isOn: true, inUse: .testing), [.stable, .rc, .testing, .edge])
+    func testAllFourPublicChannelsAppearInOrderAndStaySelectable() {
+      let visible = DeveloperMode.menuChannels(isOn: false, inUse: .testing)
+      XCTAssertEqual(visible, [.stable, .rc, .testing, .edge])
+      XCTAssertEqual(visible.map(PlainLanguage.badge(for:)), ["Stable", "Beta", "Nightly", "Edge"])
       XCTAssertNil(
         PlainLanguage.channelMenuLockReason(
           choosingSystem: false, removalNeedsReview: false, showsRemoval: false,
           isSimulation: false, channelResolved: true, sessionCanChangeChannel: true))
       XCTAssertTrue(
         PlainLanguage.channelMenuItemEnabled(.rc, selected: .testing, availability: .available))
-      XCTAssertEqual(
-        PlainLanguage.channelMenuItem(.rc, availability: .available), "Release candidate")
+      XCTAssertEqual(PlainLanguage.channelMenuItem(.rc, availability: .available), "Beta")
       XCTAssertTrue(
         PlainLanguage.channelMenuItemEnabled(.edge, selected: .testing, availability: .available))
       XCTAssertEqual(PlainLanguage.channelMenuItem(.edge, availability: .available), "Edge")

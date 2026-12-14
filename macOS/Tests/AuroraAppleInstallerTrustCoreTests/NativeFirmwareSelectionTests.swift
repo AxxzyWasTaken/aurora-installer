@@ -551,6 +551,16 @@
     }
 
     func testProductionPreflightAppliesTheAirFloorOnlyToFreshInstall() async throws {
+      try await checkPreservedPreflight("apple,j615", chipID: 0x8122)
+    }
+
+    func testProductionPreflightAppliesTheT6031FloorOnlyToFreshInstall() async throws {
+      for identifier in ["apple,j514c", "apple,j516c"] {
+        try await checkPreservedPreflight(identifier, chipID: 0x6031)
+      }
+    }
+
+    private func checkPreservedPreflight(_ identifier: String, chipID: UInt64) async throws {
       let fixture = try fixture()
       let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
         UUID().uuidString)
@@ -570,9 +580,9 @@
       try fixture.completeArchive.write(to: payload)
 
       let facts = NativeFirmwareSelection.Facts(
-        deviceIdentifier: "apple,j615",
+        deviceIdentifier: identifier,
         hardware: .init(
-          chipID: 0x8122, bootVersion: "mBoot-18000.161.10", macOSVersion: "26.6.2",
+          chipID: chipID, bootVersion: "mBoot-18000.161.10", macOSVersion: "26.6.2",
           recoveryVersion: "25.7.83.0.0,0"))
       func package(_ intent: ImportedInstallationIntent) -> ImportedEngineHandoffPackage {
         .init(

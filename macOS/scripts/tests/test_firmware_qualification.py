@@ -76,7 +76,7 @@ class FirmwareQualificationTests(unittest.TestCase):
                 self.assertIn('apple,' + board, caution, build + ' ' + board)
                 device = self.policy['devices'][board]
                 self.assertFalse(device['expert'])
-                if device['minimum'] != '27.2':
+                if device.get('defaultMinimum', device['minimum']) != '27.2':
                     self.assertEqual(device['requiredDefaultBuild'], build, board)
                 self.assertEqual(proof['qualification'], 'not_hardware_qualified')
                 chip = proof['manifest_identity']['chip_id']
@@ -165,7 +165,7 @@ class FirmwareQualificationTests(unittest.TestCase):
         for row in rows:
             for board in row['models']:
                 device = devices[board]
-                if device['minimum'] != '27.2':
+                if device.get('defaultMinimum', device['minimum']) != '27.2':
                     self.assertEqual(device['requiredDefaultBuild'], row['pin']['build'], board)
 
     def test_the_27_2_pin_is_last_so_it_wins_where_it_qualifies(self):

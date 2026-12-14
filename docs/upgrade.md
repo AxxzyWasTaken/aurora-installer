@@ -40,3 +40,12 @@ sudo journalctl -b -u aurora-wifi-firmware.service --no-pager
 - **Drivers started with the new files.** Test Wi-Fi and Bluetooth. If the service also confirms that the EFI system partition is current, leave its files in place. A message about the files on disk alone cannot confirm what the running drivers loaded.
 - **Deferred, failed or restored previous files.** Keep the backups and the service log. A deferred download can retry on a later boot with network access. If the service reports a failure or restores files, resolve that result before treating the radios as upgraded.
 - **No service or no log.** Follow the distribution's firmware verification procedure. Radio readiness is still unknown.
+
+### When the firmware archive has warnings
+
+If your distribution provides `aurora-firmware-refresh --check`, “no new files” means the comparison found nothing to add. The archive can include Bluetooth variants and camera tuning for many Macs. A skipped Bluetooth entry or a partial camera tuning count alone cannot tell you whether this Mac has the files it needs.
+
+- For Bluetooth, use the radio service result above. On systems with the Aurora radio tool, `sudo aurora-wifi-firmware check` compares the proposed radio files with the installed set without replacing them. If it reports a missing file for your radio, keep the working files and save the diagnostic.
+- For the camera, try a preview and check the current boot's kernel messages for a missing sensor tuning file or a fallback. A preview can work with fallback tuning. If you cannot confirm which tuning the driver loaded, leave that check open.
+
+Keep the backups while investigating a device failure. An archive count alone is no reason to replace working firmware.

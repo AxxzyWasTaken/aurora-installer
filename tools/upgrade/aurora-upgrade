@@ -1087,10 +1087,12 @@ def main(argv=None):
     for f in ("check", "cancel", "owners"):
         g.add_argument(f"--{f}", action="store_true")
     g.add_argument("--booted-from", metavar="UUID", help="check the running volume group and OS firmware only")
+    argv = sys.argv[1:] if argv is None else list(argv)
     a = p.parse_args(argv)
     if a.booted_from is not None:
-        if a.grow_stub or a.stage_only or a.grow_target_mb != GROW_TARGET_MB or a.fallback or a.owner:
-            raise Stop("run --booted-from separately from upgrade options")
+        # Parsed defaults hide explicit options and argparse keeps only the last UUID.
+        if argv not in (["--booted-from", a.booted_from], [f"--booted-from={a.booted_from}"]):
+            raise Stop("run --booted-from separately with exactly one volume group UUID")
         return check_boot_source(a.booted_from)
     if os.geteuid():
         raise Stop("run it as root")

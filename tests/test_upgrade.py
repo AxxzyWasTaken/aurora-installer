@@ -372,6 +372,9 @@ class BootCheckTests(unittest.TestCase):
         self.fw.write_bytes(b"27.2\0")
 
     def check_boot(self, expected=VGID, *args):
+        return self.run_check(["--booted-from", expected, *args])
+
+    def run_check(self, argv):
         output = io.StringIO()
         with (
             mock.patch.object(UG, "CHOSEN", str(self.chosen) + "/"),
@@ -380,13 +383,31 @@ class BootCheckTests(unittest.TestCase):
             mock.patch.object(UG.subprocess, "run", side_effect=AssertionError("external command")),
             redirect_stdout(output),
         ):
-            self.assertEqual(UG.main(["--booted-from", expected, *args]), 0)
+            self.assertEqual(UG.main(argv), 0)
         return output.getvalue()
 
     def test_boot_check_reads_only_running_group_and_os(self):
         (self.chosen / "aurora,os-fw-version").write_bytes(b"27.2")
         self.assertIn("Boot source matches", self.check_boot())
         self.assertIn("Keep the backups", self.check_boot(VGID.lower()))
+        self.assertIn("Boot source matches", self.run_check([f"--booted-from={VGID}"]))
+
+    def test_boot_check_rejects_explicit_defaults_and_duplicate_targets(self):
+        for args in [
+            ["--grow-target-mb", str(UG.GROW_TARGET_MB)],
+            ["--ipsw", UG.IPSW],
+            ["--backup-dir=/var/lib/aurora-upgrade"],
+            ["--esp-dir=/boot/efi/aurora"],
+            ["--basesystem", "disk.dmg"],
+            ["--aurora-stub=aurora-stub"],
+            ["--aurora-bless=aurora-bless"],
+            ["--apfuse=apfuse"],
+            ["--owner="],
+            ["--booted-from", OTHER_GROUP],
+        ]:
+            for argv in (args + [f"--booted-from={VGID}"], ["--booted-from", VGID] + args):
+                with self.subTest(argv=argv), self.assertRaisesRegex(UG.Stop, "separately"):
+                    self.run_check(argv)
 
     def test_same_firmware_on_fallback_is_not_a_match(self):
         with self.assertRaisesRegex(UG.Stop, "different volume group"):

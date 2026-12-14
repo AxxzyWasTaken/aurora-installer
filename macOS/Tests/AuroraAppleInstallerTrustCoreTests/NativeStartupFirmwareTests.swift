@@ -915,7 +915,8 @@
         chipID: 0x6020, bootVersion: "mBoot-20457.1.29", macOSVersion: "27.0",
         recoveryVersion: "26.1.428.0.0,0")
       XCTAssertThrowsError(try choose("apple,j414s", m2Pro270, policy: qualified)) { error in
-        XCTAssertEqual(error as? NativeFirmwareSelectionError, .macOSUpdateRequired(version: "27.2"))
+        XCTAssertEqual(
+          error as? NativeFirmwareSelectionError, .macOSUpdateRequired(version: "27.2"))
       }
       XCTAssertEqual(
         try choose("apple,j414s", m2Pro270, policy: qualified, supported: ["13.5"]).version,

@@ -439,7 +439,9 @@
               "j613",
               "j615",
               "j514s",
+              "j514c",
               "j514m",
+              "j516c",
               "j516m"
             ],
             "sourceURL": "https://updates.cdn-apple.com/2025FallFCS/patches/089-71124/49AD260A-D47F-4B5E-A793-30446187196E/com_apple_MobileAsset_MacSoftwareUpdate/f6d1ac9149f6a06401ff87fae5b262c420bfc5f7.zip",

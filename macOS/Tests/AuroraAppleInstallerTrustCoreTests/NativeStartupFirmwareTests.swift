@@ -639,6 +639,48 @@
       }
     }
 
+    func testT6031PreservedResetKeepsTheHostCompatibleStub() throws {
+      let sealed = try NativeInspectionPolicy.sealed()
+      let metadata = try NativeInstallationMetadata(
+        data: JSONSerialization.data(withJSONObject: [
+          "os_list": [
+            [
+              "omarchy_target": "apple-silicon-full-os", "default_os_name": "Fixture",
+              "partitions": [["size": "1GiB"]],
+            ]
+          ]
+        ]))
+      for device in ["apple,j514c", "apple,j516c"] {
+        let older = NativeInspectionHardware(
+          chipID: 0x6031, bootVersion: "mBoot-18000.161.10", macOSVersion: "26.6.2",
+          recoveryVersion: "25.7.83.0.0,0")
+        XCTAssertThrowsError(try choose(device, older, policy: sealed), device) { error in
+          XCTAssertEqual(
+            error as? NativeFirmwareSelectionError, .macOSUpdateRequired(version: "27.2"), device)
+        }
+        let reset = try NativeFirmwareSelection.chooseForPreservedInstall(
+          deviceIdentifier: device, facts: .init(deviceIdentifier: device, hardware: older),
+          metadata: metadata, policy: sealed)
+        XCTAssertEqual(reset.version, "14.8.3", device)
+        XCTAssertEqual(reset.stubBytes, 2_499_805_184, device)
+        XCTAssertEqual(
+          try sealed.stubBytes(device, hardware: older, metadata: metadata),
+          reset.stubBytes, device)
+        let current = NativeInspectionHardware(
+          chipID: 0x6031, bootVersion: "mBoot-20457.41.3", macOSVersion: "27.2",
+          recoveryVersion: "26.2.123.0.0,0")
+        let reset272 = try NativeFirmwareSelection.chooseForPreservedInstall(
+          deviceIdentifier: device, facts: .init(deviceIdentifier: device, hardware: current),
+          metadata: metadata, policy: sealed)
+        XCTAssertEqual(reset272, try choose(device, current, policy: sealed), device)
+        XCTAssertEqual(reset272.pin?.build, Self.build, device)
+        XCTAssertEqual(reset272.stubBytes, 5_999_951_872, device)
+        XCTAssertEqual(
+          try sealed.stubBytes(device, hardware: current, metadata: metadata),
+          reset272.stubBytes, device)
+      }
+    }
+
     func testT6031RequiresThePinned272Stub() throws {
       let sealed = try NativeInspectionPolicy.sealed()
       for device in ["apple,j514c", "apple,j516c"] {

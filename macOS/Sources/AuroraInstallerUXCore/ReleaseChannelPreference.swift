@@ -4,8 +4,7 @@
 
   /// Holds which release channel this run of the app reads.
   ///
-  /// A choice from the Release channel menu wins. Otherwise, in Developer mode
-  /// only, each distribution
+  /// A choice from the Release channel menu wins. Otherwise, each distribution
   /// profile's default for a new installation is decided once per launch from
   /// that profile's verified Edge catalog: Edge where it admits this Mac and
   /// lists it as family-qualified (its chip family passed the Edge rows on a

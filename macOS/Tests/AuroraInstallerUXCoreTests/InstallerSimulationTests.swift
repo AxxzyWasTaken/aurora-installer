@@ -187,6 +187,40 @@
       XCTAssertEqual(environment.channel, .edge)
     }
 
+    func testChannelPickerIsEnabledWhenSignedEdgeCatalogExists() async throws {
+      for qualifies in [false, true] {
+        let edge = EdgeCatalogCheck(availability: .available, qualifiesThisMac: qualifies)
+        let session = InstallerSession(
+          environment: InstallerSimulationEnvironment(
+            scenario: .success, edge: edge, delay: .zero))
+        await session.inspect()
+        await session.refreshChannelAvailability()
+
+        XCTAssertTrue(session.canChangeChannel)
+        let decided = ReleaseChannelPreference.launchDefault(
+          descriptorDefault: .testing, edge: try XCTUnwrap(session.edgeCheck))
+        XCTAssertEqual(decided, qualifies ? .edge : .testing)
+        XCTAssertNil(
+          PlainLanguage.channelMenuLockReason(
+            choosingSystem: false, removalNeedsReview: false, showsRemoval: false,
+            isSimulation: false, channelResolved: true,
+            sessionCanChangeChannel: session.canChangeChannel,
+            installationStarted: session.hasExecutionStarted || session.isExecuting,
+            recoveryActive: session.recoveryAccount != nil,
+            editingOrPromptActive: session.isEditingSize || session.credentialSheet.context != nil))
+
+        let visible = DeveloperMode.menuChannels(isOn: false, inUse: decided)
+        XCTAssertTrue(visible.contains(.edge))
+        XCTAssertTrue(visible.contains(.testing))
+        XCTAssertTrue(
+          PlainLanguage.channelMenuItemEnabled(
+            .edge, selected: decided, availability: session.channelAvailability[.edge]))
+        XCTAssertTrue(
+          PlainLanguage.channelMenuItemEnabled(
+            .testing, selected: decided, availability: session.channelAvailability[.testing]))
+      }
+    }
+
     func testAnExistingInstallationsPlanReadsTheChannelItCameFrom() async throws {
       // On a Mac Edge proves, a new installation opens on Edge, but Reset and
       // Update Boot Loader read the installation's recorded channel, or

@@ -454,9 +454,9 @@
     public static let developerModeBadge = "Developer mode"
     public static let developerModeLeave = "Turn off"
     public static let developerModeBadgeHelp =
-      "Shows Edge, release candidates and other expert options. Press Command-D to turn it off."
+      "Shows release candidates and other expert options. Press Command-D to turn it off."
     public static let developerModeOnLog =
-      "Developer mode is on. Edge, release candidates and expert options are shown."
+      "Developer mode is on. Release candidates and expert options are shown."
     public static let developerModeOffLog =
       "Developer mode is off. Developer-only choices were reset to their defaults."
     public static let developerStubMenuTitle = "macOS Stub"
@@ -525,6 +525,44 @@
       availability: ReleaseChannelAvailability?
     ) -> Bool {
       channel == selected || availability?.isSelectable ?? true
+    }
+
+    /// Plain-English explanation shown at the top of the Release channel menu
+    /// whenever changing channels is temporarily locked, so the menu is never
+    /// silently greyed out. Returns `nil` when channels can be chosen.
+    public static func channelMenuLockReason(
+      choosingSystem: Bool,
+      removalNeedsReview: Bool,
+      showsRemoval: Bool,
+      isSimulation: Bool,
+      channelResolved: Bool,
+      sessionCanChangeChannel: Bool?,
+      installationStarted: Bool = false,
+      recoveryActive: Bool = false,
+      editingOrPromptActive: Bool = false
+    ) -> String? {
+      if isSimulation {
+        return "Use Simulation → Test Channel in simulation mode"
+      }
+      if removalNeedsReview || showsRemoval {
+        return "Finish or close Erase Linux to change channels"
+      }
+      if choosingSystem {
+        return "Choose a distribution first to pick a channel"
+      }
+      if installationStarted {
+        return "Channel can’t be changed after installation starts"
+      }
+      if recoveryActive {
+        return "Channel can’t be changed during Recovery setup"
+      }
+      if editingOrPromptActive {
+        return "Finish the current prompt to change channels"
+      }
+      if !channelResolved || sessionCanChangeChannel != true {
+        return "Checking this Mac and available channels…"
+      }
+      return nil
     }
 
     public static var doneVerifiedRows: [PlanFactRow] {

@@ -74,7 +74,9 @@ class FirmwareQualificationTests(unittest.TestCase):
             for board, proof in experimental.items():
                 self.assertIn(board, supported, build + ' ' + board)
                 self.assertIn('apple,' + board, caution, build + ' ' + board)
-                self.assertEqual(self.policy['devices'][board], {'expert': False, 'minimum': '27.2'})
+                device = self.policy['devices'][board]
+                self.assertFalse(device['expert'], board)
+                self.assertEqual(device.get('defaultMinimum', device['minimum']), '27.2', board)
                 self.assertEqual(proof['qualification'], 'not_hardware_qualified')
                 chip = proof['manifest_identity']['chip_id']
                 self.assertIn(chip, ('0x6030', '0x6031', '0x6041', '0x6050', '0x8112', '0x8132', '0x8142', '0x8152'), board)

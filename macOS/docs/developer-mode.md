@@ -6,8 +6,8 @@ Developer mode shows options that regular users never need. Press **Command-D** 
 
 | Option | Regular | Developer mode |
 | --- | --- | --- |
-| Release channels | Stable, Nightly | Stable, Release candidate, Nightly, Edge |
-| Edge as the launch default where the Mac is family-qualified (#176) | no | yes |
+| Release channels | Stable, Beta, Nightly, Edge | Stable, Beta, Nightly, Edge |
+| Edge as the launch default where a verified catalog qualifies this Mac (#176) | yes | yes |
 | Distributions marked developer-only (no signed catalog yet) | hidden | shown |
 | macOS stub override (Installation > macOS Stub) | hidden | shown when an override could pick more than one stub on this Mac |
 
@@ -17,7 +17,7 @@ Developer mode shows options that regular users never need. Press **Command-D** 
 - It lasts for this launch only and is never saved. Every launch starts in the regular mode.
 - It can be turned on or off while choosing a system or reviewing a plan, never while an installation or removal runs.
 - Turning it on changes nothing on screen; it only adds choices.
-- Turning it off drops a developer-only channel, distribution or stub, and the plan on screen starts again with the regular defaults. An existing Edge installation is still reset or updated from Edge; the channel menu keeps showing the channel in use.
+- Turning it off drops a developer-only distribution or stub, and the plan on screen starts again with the regular defaults. Explicit channel picks stay for this launch, and an existing installation is still reset or updated from its recorded channel.
 - The Installer Log records each change ("Developer mode is on." / "Developer mode is off.").
 - It only chooses among channels and profiles already signed into the app. It never adds a source the app wasn't built to trust.
 
@@ -44,4 +44,4 @@ When the policy doesn't know the requested version or build at all, `--stub-vers
 
 A Custom stub is unpinned, like the policy's 12.3 and 13.5 entries: its BuildManifest must carry this board's identity and name the requested build, and its manifest digest is logged. The request reaches the helper as `stub_override.source_url`; the helper accepts only an Apple installer package URL and chooses with it against its own policy.
 
-Warn before block: only a stub older than this Mac's chip and board minimum is refused (it provably can't start the Mac), with the minimum named. A pick that misses an entry's boot firmware, macOS or Recovery floor, and every Custom stub (whose floors aren't known before its manifest is read), is installed after the plan's amber warning line names why it may not start.
+Warn before block: only a stub older than this Mac's chip and board launch minimum is refused (it provably can't start the Mac), with the minimum named. Each board's sealed `minimum` records the oldest macOS that can boot that board; a higher fresh-install floor (`defaultMinimum`) governs the default selection only, never `--stub-version` or Developer mode. A pick that misses an entry's boot firmware, macOS or Recovery floor, and every Custom stub (whose floors aren't known before its manifest is read), is installed after the plan's amber warning line names why it may not start.

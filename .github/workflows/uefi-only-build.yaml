@@ -68,17 +68,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
                                gcc-aarch64-linux-gnu \
+                               clang lld llvm \
                                libgnutls28-dev \
                                device-tree-compiler
 
       - name: Install aarch64-unknown-none-softfloat rust target
         run: |
           rustup target install aarch64-unknown-none-softfloat
+          rustup component add rust-src
 
-      - name: Build
+      # Use the tracker toolchain to keep the raw image below the DCP log buffer limit.
+      - name: Build Aura ESP Stage 2
         run: |
           cd aura
-          make -k -j2 ARCH=aarch64-linux-gnu- RELEASE=1 CHAINLOADING=1 ESP_STAGE2=1
+          make -j2 ARCH=aarch64-linux-gnu- RELEASE=1 CHAINLOADING=1 ESP_STAGE2=1 \
+               USE_CLANG=1 BUILDSTD=1 build/aura.bin
 
       - name: Update u-boot apple device trees
         run: |

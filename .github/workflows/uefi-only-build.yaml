@@ -52,14 +52,14 @@ jobs:
           sparse-checkout: 'arch/arm64/boot/dts/apple/'
         name: Checkout linux
 
-      # Aurora U-Boot 2026.07-g250385f8c8aa (aurora-wip, u-boot PRs 32, 36, 45, 30, 21 and 46 merged).
+      # Aurora U-Boot 2026.07-g870bd78147dd with the Apple DRAM and T8152 updates.
       # It loads the kernel into the CTXR window on M4 and later, a zboot kernel
       # included (it decompresses the inner Image into the window).
       - uses: actions/checkout@v5
         with:
           repository: aurora-silicon/u-boot
           persist-credentials: false
-          ref: 250385f8c8aaafd47a8f7990f6efe0443c28d0b5
+          ref: 870bd78147ddbce0f8ef2e3aceb05f099df3835b
           path: u-boot
         name: Checkout u-boot
 

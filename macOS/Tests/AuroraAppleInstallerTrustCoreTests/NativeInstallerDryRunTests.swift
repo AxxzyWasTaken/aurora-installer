@@ -90,12 +90,14 @@
       return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
-    func testM2ProPlansFreeSpaceAfterMacOSWithThe13Point5Stub() async throws {
+    func testM2ProPlansFreeSpaceAfterMacOSWithThePinnedStub() async throws {
       let result = try await run(
-        machine(device: "apple,j414s", chip: 0x6020, macOS: "26.6.2", boot: "mBoot-18000.161.10"))
+        machine(
+          device: "apple,j414s", chip: 0x6020, macOS: "27.2", boot: "mBoot-20457.41.3",
+          recovery: "26.2.123.0.0,0"))
       XCTAssertEqual(result["supported"] as? Bool, true)
       let firmware = try XCTUnwrap(result["firmware"] as? [String: Any])
-      XCTAssertEqual(firmware["version"] as? String, "13.5")
+      XCTAssertEqual(firmware["version"] as? String, "27.2")
       let candidates = try XCTUnwrap(result["candidates"] as? [[String: Any]])
       let free = try XCTUnwrap(candidates.first { $0["kind"] as? String == "free" })
       let plan = try XCTUnwrap(free["plan"] as? [String: Any])

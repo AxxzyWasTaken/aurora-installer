@@ -79,43 +79,53 @@
         "devices": {
           "j180d": {
             "expert": false,
-            "minimum": "13.4"
+            "minimum": "13.4",
+            "requiredDefaultBuild": "26B123"
           },
           "j274": {
             "expert": false,
-            "minimum": "11.0"
+            "minimum": "11.0",
+            "requiredDefaultBuild": "26B123"
           },
           "j293": {
             "expert": false,
-            "minimum": "11.0"
+            "minimum": "11.0",
+            "requiredDefaultBuild": "26B123"
           },
           "j313": {
             "expert": false,
-            "minimum": "11.0"
+            "minimum": "11.0",
+            "requiredDefaultBuild": "26B123"
           },
           "j314c": {
             "expert": false,
-            "minimum": "12.0"
+            "minimum": "12.0",
+            "requiredDefaultBuild": "26B123"
           },
           "j314s": {
             "expert": false,
-            "minimum": "12.0"
+            "minimum": "12.0",
+            "requiredDefaultBuild": "26B123"
           },
           "j316c": {
             "expert": false,
-            "minimum": "12.0"
+            "minimum": "12.0",
+            "requiredDefaultBuild": "26B123"
           },
           "j316s": {
             "expert": false,
-            "minimum": "12.0"
+            "minimum": "12.0",
+            "requiredDefaultBuild": "26B123"
           },
           "j375c": {
             "expert": false,
-            "minimum": "12.3"
+            "minimum": "12.3",
+            "requiredDefaultBuild": "26B123"
           },
           "j375d": {
             "expert": false,
-            "minimum": "12.3"
+            "minimum": "12.3",
+            "requiredDefaultBuild": "26B123"
           },
           "j413": {
             "expert": false,
@@ -123,11 +133,13 @@
           },
           "j414c": {
             "expert": false,
-            "minimum": "13.2"
+            "minimum": "13.2",
+            "requiredDefaultBuild": "26B123"
           },
           "j414s": {
             "expert": false,
-            "minimum": "13.2"
+            "minimum": "13.2",
+            "requiredDefaultBuild": "26B123"
           },
           "j415": {
             "expert": false,
@@ -135,27 +147,33 @@
           },
           "j416c": {
             "expert": false,
-            "minimum": "13.2"
+            "minimum": "13.2",
+            "requiredDefaultBuild": "26B123"
           },
           "j416s": {
             "expert": false,
-            "minimum": "13.2"
+            "minimum": "13.2",
+            "requiredDefaultBuild": "26B123"
           },
           "j433": {
             "expert": false,
-            "minimum": "14.8.3"
+            "minimum": "14.8.3",
+            "requiredDefaultBuild": "26B123"
           },
           "j434": {
             "expert": false,
-            "minimum": "14.8.3"
+            "minimum": "14.8.3",
+            "requiredDefaultBuild": "26B123"
           },
           "j456": {
             "expert": false,
-            "minimum": "11.3"
+            "minimum": "11.3",
+            "requiredDefaultBuild": "26B123"
           },
           "j457": {
             "expert": false,
-            "minimum": "11.3"
+            "minimum": "11.3",
+            "requiredDefaultBuild": "26B123"
           },
           "j473": {
             "expert": false,
@@ -163,15 +181,18 @@
           },
           "j474s": {
             "expert": false,
-            "minimum": "13.2"
+            "minimum": "13.2",
+            "requiredDefaultBuild": "26B123"
           },
           "j475c": {
             "expert": false,
-            "minimum": "13.4"
+            "minimum": "13.4",
+            "requiredDefaultBuild": "26B123"
           },
           "j475d": {
             "expert": false,
-            "minimum": "13.4"
+            "minimum": "13.4",
+            "requiredDefaultBuild": "26B123"
           },
           "j493": {
             "expert": false,
@@ -179,7 +200,8 @@
           },
           "j504": {
             "expert": false,
-            "minimum": "14.8.3"
+            "minimum": "14.8.3",
+            "requiredDefaultBuild": "26B123"
           },
           "j514c": {
             "expert": false,
@@ -187,11 +209,13 @@
           },
           "j514m": {
             "expert": false,
-            "minimum": "14.8.3"
+            "minimum": "14.8.3",
+            "requiredDefaultBuild": "26B123"
           },
           "j514s": {
             "expert": false,
-            "minimum": "14.8.3"
+            "minimum": "14.8.3",
+            "requiredDefaultBuild": "26B123"
           },
           "j516c": {
             "expert": false,
@@ -199,7 +223,8 @@
           },
           "j516m": {
             "expert": false,
-            "minimum": "14.8.3"
+            "minimum": "14.8.3",
+            "requiredDefaultBuild": "26B123"
           },
           "j516s": {
             "expert": false,
@@ -207,27 +232,33 @@
           },
           "j575c": {
             "expert": false,
-            "minimum": "26.6.2"
+            "minimum": "26.6.2",
+            "requiredDefaultBuild": "26B123"
           },
           "j575d": {
             "expert": false,
-            "minimum": "26.6.2"
+            "minimum": "26.6.2",
+            "requiredDefaultBuild": "26B123"
           },
           "j604": {
             "expert": false,
-            "minimum": "26.6.2"
+            "minimum": "26.6.2",
+            "requiredDefaultBuild": "26B123"
           },
           "j613": {
             "expert": false,
-            "minimum": "14.8.3"
+            "minimum": "14.8.3",
+            "requiredDefaultBuild": "26B123"
           },
           "j614c": {
             "expert": false,
-            "minimum": "26.6.2"
+            "minimum": "26.6.2",
+            "requiredDefaultBuild": "26B123"
           },
           "j614s": {
             "expert": false,
-            "minimum": "26.6.2"
+            "minimum": "26.6.2",
+            "requiredDefaultBuild": "26B123"
           },
           "j615": {
             "expert": false,
@@ -244,11 +275,13 @@
           },
           "j623": {
             "expert": false,
-            "minimum": "26.6.2"
+            "minimum": "26.6.2",
+            "requiredDefaultBuild": "26B123"
           },
           "j624": {
             "expert": false,
-            "minimum": "26.6.2"
+            "minimum": "26.6.2",
+            "requiredDefaultBuild": "26B123"
           },
           "j700": {
             "expert": false,
@@ -273,7 +306,8 @@
           },
           "j715": {
             "expert": false,
-            "minimum": "26.6.2"
+            "minimum": "26.6.2",
+            "requiredDefaultBuild": "26B123"
           },
           "j716c": {
             "expert": false,
@@ -289,7 +323,8 @@
           },
           "j773s": {
             "expert": false,
-            "minimum": "26.6.2"
+            "minimum": "26.6.2",
+            "requiredDefaultBuild": "26B123"
           },
           "j775c": {
             "expert": false,
@@ -469,26 +504,58 @@
             "minimumMacOS": "27.2",
             "minimumRecovery": "26.2.123.0.0,0",
             "models": [
+              "j180d",
               "j274",
+              "j293",
               "j313",
+              "j314c",
+              "j314s",
+              "j316c",
+              "j316s",
+              "j375c",
+              "j375d",
               "j413",
+              "j414c",
+              "j414s",
               "j415",
+              "j416c",
+              "j416s",
+              "j433",
+              "j434",
+              "j456",
+              "j457",
               "j473",
+              "j474s",
+              "j475c",
+              "j475d",
               "j493",
+              "j504",
               "j514c",
+              "j514m",
               "j514s",
               "j516c",
+              "j516m",
               "j516s",
+              "j575c",
+              "j575d",
+              "j604",
+              "j613",
+              "j614c",
+              "j614s",
               "j615",
               "j616c",
               "j616s",
+              "j623",
+              "j624",
               "j704",
               "j713",
               "j714c",
               "j714s",
+              "j715",
               "j716c",
               "j716s",
               "j773g",
+              "j773s",
               "j775c",
               "j775d",
               "j813",

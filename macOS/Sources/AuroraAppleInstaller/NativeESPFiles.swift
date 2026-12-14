@@ -149,7 +149,8 @@
       if executeWindow, UInt64(data.count) > ExecuteWindow.auraSlot {
         throw NativeBootChainError.confinedStage2TooLarge
       }
-      entries.removeAll { $0.path == stage2Path }
+      let targetPath = stage2Path
+      entries.removeAll { $0.path == targetPath }
       customStage2Data = data
     }
 

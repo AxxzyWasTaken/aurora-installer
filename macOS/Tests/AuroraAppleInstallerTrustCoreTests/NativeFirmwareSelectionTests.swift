@@ -149,7 +149,8 @@
           }
         } catch {}
       }
-      XCTAssertEqual(named, 24)
+      // The three older J314s hosts now also require a named update.
+      XCTAssertEqual(named, 27)
     }
 
     func testAMacOnOlderFirmwareIsToldWhichMacOSToInstall() throws {

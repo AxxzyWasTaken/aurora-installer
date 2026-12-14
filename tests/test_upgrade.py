@@ -361,6 +361,78 @@ class PureHelperTests(unittest.TestCase):
         self.assertEqual(p3["reason"], "no-free-extent")
 
 
+class BootCheckTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.chosen = Path(tmp.name)
+        self.group = self.chosen / "apfs-preboot-uuid"
+        self.fw = self.chosen / "asahi,os-fw-version"
+        self.group.write_bytes(VGID.lower().encode() + b"\0")
+        self.fw.write_bytes(b"27.2\0")
+
+    def check_boot(self, expected=VGID, *args):
+        output = io.StringIO()
+        with (
+            mock.patch.object(UG, "CHOSEN", str(self.chosen) + "/"),
+            mock.patch.object(UG.os, "geteuid", return_value=1000),
+            mock.patch.object(UG, "Upgrade", side_effect=AssertionError("disk discovery")),
+            mock.patch.object(UG.subprocess, "run", side_effect=AssertionError("external command")),
+            redirect_stdout(output),
+        ):
+            self.assertEqual(UG.main(["--booted-from", expected, *args]), 0)
+        return output.getvalue()
+
+    def test_boot_check_reads_only_running_group_and_os(self):
+        (self.chosen / "aurora,os-fw-version").write_bytes(b"27.2")
+        self.assertIn("Boot source matches", self.check_boot())
+        self.assertIn("Keep the backups", self.check_boot(VGID.lower()))
+
+    def test_same_firmware_on_fallback_is_not_a_match(self):
+        with self.assertRaisesRegex(UG.Stop, "different volume group"):
+            self.check_boot(OTHER_GROUP)
+
+    def test_old_missing_or_conflicting_firmware(self):
+        self.fw.write_bytes(b"13.5\0")
+        with self.assertRaisesRegex(UG.Stop, "firmware"):
+            self.check_boot()
+        (self.chosen / "aurora,os-fw-version").write_bytes(b"27.2\0")
+        with self.assertRaisesRegex(UG.Stop, "conflicting"):
+            self.check_boot()
+        self.fw.unlink()
+        (self.chosen / "aurora,os-fw-version").unlink()
+        with self.assertRaisesRegex(UG.Stop, "missing"):
+            self.check_boot()
+
+    def test_incomplete_or_ambiguous_group(self):
+        for value in (b"", b"unknown", b"\xff", VGID.encode() + b"\0unexpected"):
+            self.group.write_bytes(value)
+            with self.assertRaises(UG.Stop):
+                self.check_boot()
+        self.group.unlink()
+        with self.assertRaisesRegex(UG.Stop, "missing"):
+            self.check_boot()
+        self.group.write_text(VGID)
+        (self.chosen / "aurora,apfs-preboot-uuid").write_text(OTHER_GROUP)
+        with self.assertRaisesRegex(UG.Stop, "conflicting"):
+            self.check_boot()
+
+    def test_bad_target_and_staging_options_stop_before_disk_discovery(self):
+        for args in [
+            ("",), ("bad",), ("00000000-0000-0000-0000-000000000000",),
+            (VGID, "--grow-stub"), (VGID, "--stage-only"), (VGID, "--grow-target-mb", "4096"),
+            (VGID, "--fallback", "Other"), (VGID, "--owner", "owner"),
+        ]:
+            with self.assertRaises(UG.Stop):
+                self.check_boot(*args)
+
+    def test_boot_check_excludes_other_modes(self):
+        for flag in ("--check", "--cancel", "--owners"):
+            with self.subTest(flag=flag), mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as exc:
+                self.check_boot(VGID, flag)
+            self.assertEqual(exc.exception.code, 2)
+
+
 class FlowTests(unittest.TestCase):
     def _run(self, env, argv, *, user_input="UPGRADE"):
         buf = io.StringIO()
@@ -542,6 +614,7 @@ class FlowTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn("Do not enter Recovery", text)
             self.assertNotIn("two Recovery visits", text)
+            self.assertNotIn("--booted-from", text)
             self.assertEqual(env.events, [("stub", "update-firmware")])
             env.events.clear()
             rc, _ = self._run(env, ["--cancel"])
@@ -595,6 +668,8 @@ class FlowTests(unittest.TestCase):
             self.assertEqual(env.default_vol, "Macintosh HD")
             self.assertIn("Next steps:", text)
             self.assertIn("two Recovery visits", text)
+            self.assertIn(f"aurora-upgrade --booted-from {VGID}", text)
+            self.assertNotIn("always start", text)
             state = json.loads((env.backup_dir / f"{CONTAINER}-state.json").read_text())
             self.assertTrue(state["switched_default"])
             self.assertTrue(state["retired_policy"])
@@ -773,10 +848,19 @@ class FlowTests(unittest.TestCase):
                 volumes="1) Macintosh HD\n2) Aurora\n3) *Aurora Linux\n",
             )
             env.sibling("Aurora Linux", enrolled=True)
-            rc, _ = self._run(env, [])
+            rc, text = self._run(env, [])
             self.assertEqual(rc, 0)
             self.assertEqual(env.default_vol, "Aurora Linux")
             self.assertFalse(any("--set-boot" in c for c in env.bless_calls))
+            steps = text.split("Next steps:", 1)[1]
+            self.assertIn('"Aurora Linux" stays', text)
+            self.assertEqual(steps.count("Hold the power button"), 2)
+            self.assertLess(steps.index("Hold the power button"), steps.index("Startup Disk"))
+            self.assertLess(steps.index("Startup Disk"), steps.rindex("Hold the power button"))
+            self.assertIn('Confirm that "Aurora" is the default', steps)
+            self.assertIn("leave Recovery open", steps)
+            self.assertIn(f"aurora-upgrade --booted-from {VGID}", steps)
+            self.assertNotIn("Your Mac will restart into Linux", steps)
 
     def cramped_stub(self, tmp):
         env = FakeEnv(

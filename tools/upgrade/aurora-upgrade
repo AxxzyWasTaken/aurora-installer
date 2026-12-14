@@ -6,15 +6,16 @@
                                         confirmation, backs up, stages the new
                                         firmware, and prepares Recovery
     sudo aurora-upgrade --check         the checks and the plan; writes nothing
+    aurora-upgrade --booted-from UUID   check the running group and OS firmware
     sudo aurora-upgrade --cancel        put the old firmware and startup volume
                                         back before Recovery has been started
 
 Run it from Linux started by the stub that is to be upgraded. It updates that
 stub's APFS container and sets aside only that stub's startup policy on
 iSCPreboot so macOS Recovery can enroll the new firmware. On a single-stub Mac,
-macOS is temporarily set as the default startup volume during the upgrade window
-so the Mac always has a bootable system; the Recovery enrolment step restores
-Aurora. It never modifies macOS volumes or the Linux root file systems.
+macOS is temporarily set as the default startup volume during the upgrade window.
+Verify the startup selection again after Recovery. The upgrade never modifies
+macOS volumes or the Linux root file systems.
 
 The disk operations are performed by `aurora-stub` (aurora-silicon/apfs); this
 is the user-facing command.
@@ -57,32 +58,29 @@ Plug in the power adapter. The download is about 2 GB.
 """
 
 FALLBACK_SWITCH_NOTE = """
-  * While waiting for that Recovery visit, "{fallback}" will be set as the
-    temporary default startup disk so this Mac can always start. Completing
-    Recovery sets "{name}" back as the default."""
+  * "{fallback}" will be the temporary default startup disk. Confirm that
+    you can boot it before continuing. Check the default again after Recovery."""
 
 FALLBACK_KEEP_NOTE = """
-  * "{fallback}" stays as the default startup disk while waiting for Recovery."""
+  * "{fallback}" stays the default until Recovery. Authorizing the upgrade
+    can change the default. Check it again after enrollment."""
 
 RECOVERY_STEPS = """
 The new macOS {target} firmware is staged and ready for Recovery.
 
 Next steps:
-  1. Create the new macOS {target} LocalPolicy for "{name}" before expecting
-     paired 1TR (while the old LocalPolicy is set aside, no {target}
-     recovery.img4 exists yet, so booting "{name}" directly falls back to
-     unpaired System Fallback Recovery):
-       - In Recovery, select "{name}" in Apple's Startup Disk and authorize
-         it there. If the app does not open, use Apple menu > Startup Disk.
-         If the volume is missing or asks for reinstallation, stop and
-         leave Recovery open.
-  2. Shut down this Mac (do not just restart).
-  3. Hold the power button until "Loading startup options" appears, then
-     select "{name}" (now with its new {target} LocalPolicy as default) to
-     enter its paired {target} 1TR.
-  4. Enter the Mac owner's password if asked, join Wi-Fi if needed, and let
-     Finish Installation enroll Aurora's bootloader (bputil -nc + kmutil).
-  5. Your Mac will restart into Linux on macOS {target} firmware.
+  1. Save these steps, then shut down. Hold the power button until
+     "Loading startup options" appears. Select "{name}" and Continue.
+  2. In System Fallback Recovery, open Apple menu > Startup Disk.
+     Create the new macOS {target} LocalPolicy by authorizing "{name}" there.
+     Confirm that "{name}" is the default startup disk. If it is missing,
+     asks for reinstallation or cannot be confirmed, stop and leave Recovery open.
+  3. Shut down. Hold the power button again until startup options appear.
+     Select "{name}" and Continue. If pairing fails or you see another
+     volume, stop and leave Recovery open.
+  4. In paired Recovery, follow Finish Installation for "{name}". Enter
+     the Mac owner's password there if asked. After restart, verify which
+     volume started Linux, even if both volumes use macOS {target} firmware.
 
 To undo everything before visiting Recovery (while still in Linux):
   sudo aurora-upgrade --cancel
@@ -121,6 +119,43 @@ def partitions():
         f = line.split()
         if len(f) == 2:
             yield f[0], f[1].lower()
+
+
+def check_boot_source(expected):
+    """Read the running device tree only, even when the fallback booted."""
+    def group(value):
+        try:
+            parsed = uuid.UUID(value)
+        except ValueError:
+            raise Stop("invalid volume group UUID") from None
+        if not parsed.int or str(parsed) != value.lower():
+            raise Stop("invalid volume group UUID")
+        return parsed
+
+    def read_one(name, parse):
+        values = set()
+        for prefix in ("aurora,", "asahi,", ""):
+            try:
+                with open(os.path.join(CHOSEN, prefix + name), "rb") as f:
+                    value = f.read().removesuffix(b"\0").decode("ascii")
+            except FileNotFoundError:
+                continue
+            except (OSError, UnicodeError) as exc:
+                raise Stop(f"cannot read {name} from the device tree") from exc
+            values.add(parse(value))
+        if not values:
+            raise Stop(f"missing {name} in the device tree")
+        if len(values) != 1:
+            raise Stop(f"conflicting {name} values in the device tree")
+        return values.pop()
+
+    if group(expected) != read_one("apfs-preboot-uuid", group):
+        raise Stop("Linux started from a different volume group. Keep the backups.")
+    if read_one("os-fw-version", str) != TARGET:
+        raise Stop(f"Linux did not start with macOS {TARGET} firmware. Keep the backups.")
+    print(f"Boot source matches the requested volume group and macOS {TARGET} firmware.")
+    print("Keep the backups until you verify Stage 1, Stage 2 and the startup disk.")
+    return 0
 
 
 def number(version):
@@ -844,7 +879,7 @@ class Upgrade:
         if self.stage_only:
             fallback_note = ""
         elif self.switch_default:
-            fallback_note = FALLBACK_SWITCH_NOTE.format(fallback=self.fallback, name=self.name)
+            fallback_note = FALLBACK_SWITCH_NOTE.format(fallback=self.fallback)
         else:
             fallback_note = FALLBACK_KEEP_NOTE.format(fallback=self.fallback)
         grow_note = ""
@@ -1051,7 +1086,12 @@ def main(argv=None):
     g = p.add_mutually_exclusive_group()
     for f in ("check", "cancel", "owners"):
         g.add_argument(f"--{f}", action="store_true")
+    g.add_argument("--booted-from", metavar="UUID", help="check the running volume group and OS firmware only")
     a = p.parse_args(argv)
+    if a.booted_from is not None:
+        if a.grow_stub or a.stage_only or a.grow_target_mb != GROW_TARGET_MB or a.fallback or a.owner:
+            raise Stop("run --booted-from separately from upgrade options")
+        return check_boot_source(a.booted_from)
     if os.geteuid():
         raise Stop("run it as root")
     if a.grow_target_mb < 4096:
@@ -1063,7 +1103,11 @@ def main(argv=None):
         return u.dry_run()
     if a.cancel:
         return u.cancel()
-    return u.upgrade()
+    result = u.upgrade()
+    if result == 0 and not a.stage_only:
+        print("After returning to Linux, check the boot source with this command")
+        print(f"  aurora-upgrade --booted-from {u.group}")
+    return result
 
 
 if __name__ == "__main__":

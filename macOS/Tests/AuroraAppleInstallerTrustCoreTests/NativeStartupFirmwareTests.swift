@@ -777,6 +777,29 @@
       }
     }
 
+    func testOlderConformanceHostsRequireAnUpdateBeforeFreshInstall() throws {
+      let sealed = try NativeInspectionPolicy.sealed()
+      // The matrix replays these disks after a simulated host update. Also
+      // check the original host versions so a silent downgrade fails here.
+      let hosts: [(String, UInt64, String, String, String)] = [
+        ("apple,j316s", 0x6000, "iBoot-13822.61.10", "26.2", "25.2.0.0.0,0"),
+        ("apple,j575d", 0x6032, "mBoot-18000.161.10", "26.6.2", "25.7.83.0.0,0"),
+        ("apple,j700", 0x8140, "mBoot-18000.161.10", "26.6.2", "25.7.83.0.0,0"),
+      ]
+      for (device, chip, boot, macOS, recovery) in hosts {
+        let original = NativeInspectionHardware(
+          chipID: chip, bootVersion: boot, macOSVersion: macOS, recoveryVersion: recovery)
+        XCTAssertThrowsError(try choose(device, original, policy: sealed), device) { error in
+          XCTAssertEqual(
+            error as? NativeFirmwareSelectionError, .macOSUpdateRequired(version: "27.2"), device)
+        }
+        let updated = NativeInspectionHardware(
+          chipID: chip, bootVersion: "mBoot-20457.41.3", macOSVersion: "27.2",
+          recoveryVersion: "26.2.123.0.0,0")
+        XCTAssertEqual(try choose(device, updated, policy: sealed).pin?.build, Self.build, device)
+      }
+    }
+
     func testT6031PreservedResetKeepsTheHostCompatibleStub() throws {
       let sealed = try NativeInspectionPolicy.sealed()
       let metadata = try NativeInstallationMetadata(

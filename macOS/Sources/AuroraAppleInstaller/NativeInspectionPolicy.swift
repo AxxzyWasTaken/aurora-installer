@@ -237,8 +237,9 @@
     ) throws -> UInt64 {
       let small: UInt64 = 2_499_805_184
       let large: UInt64 = 5_999_951_872
+      let model = String(identifier.dropFirst(6))
       guard let chip = chipMinimum[String(hardware.chipID)],
-        let device = devices[String(identifier.dropFirst(6))]
+        let device = devices[model]
       else { throw NativeInspectionError.invalidPolicy }
       // An override sizes the stub it installs. One that can't be chosen is
       // refused when the plan is made; size it like the default until then.
@@ -251,17 +252,27 @@
         return selection.stubBytes
       }
       if try Version.atLeast(chip, "26.0") { return large }
+      let minimum = try hardwareMinimum(chip: chip, device: device)
+      let fallbackLarge = try {
+        guard try Version.atLeast(defaultMinimum(chip: chip, device: device), "26.0") else {
+          return false
+        }
+        return try !firmware.contains { entry in
+          guard !entry.expert, entry.models?.contains(model) ?? true else { return false }
+          return try Version.atLeast(entry.version, minimum)
+            && !Version.atLeast(entry.version, "26.0")
+        }
+      }()
       guard let boot = hardware.bootVersion, let macOS = hardware.macOSVersion,
         let recovery = hardware.recoveryVersion
-      else { return small }
+      else { return fallbackLarge ? large : small }
       let target = try metadata.target()
       do {
-        let minimum = try hardwareMinimum(chip: chip, device: device)
         var selected: Firmware?
         for entry in firmware {
           if try Version.atLeast(entry.version, minimum),
             target.supportedFirmware?.contains(entry.version) ?? true,
-            entry.models?.contains(String(identifier.dropFirst(6))) ?? true,
+            entry.models?.contains(model) ?? true,
             !entry.expert,
             try Version.bootAtLeast(boot, entry.minimumBoot),
             try Version.atLeast(macOS, entry.minimumMacOS),
@@ -270,13 +281,15 @@
             selected = entry
           }
         }
-        if let selected, try Version.atLeast(selected.version, "26.0") { return large }
+        if let selected {
+          return try Version.atLeast(selected.version, "26.0") ? large : small
+        }
+        return fallbackLarge ? large : small
       } catch NativeInspectionError.invalidFirmwareVersion {
         // Match the retained inspection contract for unreadable recovery
         // versions. Installation still independently admits usable firmware.
-        return small
+        return fallbackLarge ? large : small
       }
-      return small
     }
 
     struct Version {

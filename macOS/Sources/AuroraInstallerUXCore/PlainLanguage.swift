@@ -483,9 +483,9 @@
     }
 
     /// The masthead's channel label. A new installation is labelled whenever
-    /// it reads a channel other than Stable, so Nightly, a release candidate
-    /// or Edge shows while it installs. A Reset or boot loader update of an
-    /// existing installation always names its channel, Stable included: it
+    /// it reads a channel other than Stable, so Beta, Nightly or Edge shows
+    /// while it installs. A Reset or boot loader update of an existing
+    /// installation always names its channel, Stable included: it
     /// reads the channel recorded for that installation, or Nightly when none
     /// was, which may differ from the channel the installed system follows.
     public static func mastheadChannelLabel(

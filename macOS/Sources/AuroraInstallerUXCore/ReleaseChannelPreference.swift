@@ -93,9 +93,10 @@
     private let deviceIdentifier: String?
 
     /// Resolves launch defaults against this Mac's hardware identifier for the
-    /// standard build (Edge where `edgeQualification.devices` qualifies this
-    /// Mac, keeping Edge provisionally on check failure so preparing retries,
-    /// and the bundled Nightly default otherwise).
+    /// standard build: Edge only where a verified Edge catalog qualifies this
+    /// Mac, keeping the descriptor default otherwise (including on Edge check
+    /// failure, where Check Channels Again may redecide once a verified catalog
+    /// is readable).
     public init(store: Store = processStore) {
       self.init(
         store: store,
@@ -121,16 +122,15 @@
 
     /// Edge wherever the profile's verified Edge catalog admits this Mac and
     /// lists it as family-qualified, and the bundled default wherever it
-    /// doesn't. A listed Mac that isn't family-qualified can still choose Edge.
-    /// A catalog that couldn't be fetched or verified says nothing about this
-    /// Mac: Edge stays the channel, and preparing it fetches the catalog again.
+    /// doesn't — including when Edge's catalog couldn't be fetched or verified.
+    /// A Mac that isn't auto-selected onto Edge can still choose Edge
+    /// explicitly from the Release channel menu.
     public static func launchDefault(
       descriptorDefault: ReleaseChannel, edge: EdgeCatalogCheck
     ) -> ReleaseChannel {
       switch edge.availability {
       case .available: edge.qualifiesThisMac ? .edge : descriptorDefault
-      case .checkFailed: .edge
-      case .noRelease, .notPublished, .modelUnavailable: descriptorDefault
+      case .checkFailed, .noRelease, .notPublished, .modelUnavailable: descriptorDefault
       }
     }
 

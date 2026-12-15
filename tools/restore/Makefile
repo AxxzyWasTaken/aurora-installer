@@ -10,6 +10,7 @@ install:
 	install -Dm0644 installer_media.py $(DESTDIR)$(LIBDIR)/installer_media.py
 	install -Dm0644 $(REPO)/tools/whole-disk/aurora_whole_disk.py $(DESTDIR)$(LIBDIR)/aurora_whole_disk.py
 	install -Dm0644 $(REPO)/asahi_firmware/apfs_ro.py $(DESTDIR)$(LIBDIR)/apfs_ro.py
+	if [ -n '$(PRODUCT)' ]; then printf '%s\n' '$(PRODUCT)' > $(DESTDIR)$(LIBDIR)/product; fi
 	install -d $(DESTDIR)$(PREFIX)/bin
 	printf '#!/bin/sh\nexec %s -I %s/aurora_restore.py "$$@"\n' '$(PYTHON)' '$(LIBDIR)' \
 		> $(DESTDIR)$(PREFIX)/bin/aurora-restore

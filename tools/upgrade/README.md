@@ -4,6 +4,8 @@ Upgrade the installed Aurora startup firmware stub from Linux using `aurora-stub
 
 Use an `aurora-stub` build whose `inspect` output advertises `update-firmware capability: preserve-recovery-image`. Each existing Recovery generation must still open its original disk image during a firmware change. The helper preserves those links in the image swap transaction. The installer checks for this support before changing disk layout or disarming Finish Installation. Cancellation remains available.
 
+Keep the power adapter connected during the upgrade. On a Mac with a system battery, the installer checks for external power during preflight, after confirmation, after backup and after any container growth. A peripheral battery or charger does not count. If power is disconnected between steps, reconnect it and keep the backups. You can still run `--cancel` to undo a staged upgrade before Recovery.
+
 ## Usage
 
 ```sh
@@ -41,6 +43,40 @@ Linux never collects, stores, or transmits any macOS password:
 
 ## How it works
 
+### One upgrade at a time
+
+If an upgrade or cancellation is already running, wait for it to finish. The command takes a lock before inspecting the startup volumes and keeps it through backup, staging, preparation and any rollback. This applies even when the two commands use different backup directories. Read-only checks and owner discovery do not take this lock.
+
+The file at `/run/aurora-upgrade.lock` remains after the command exits. Its presence does not mean an operation is active. Leave it in place. Linux releases the lock when the command and its last helper holding the descriptor exit. Separate tools that modify the disk directly do not use this lock.
+
+### Interrupted preparation
+
+The preflight uses `apfuse info` and `apfuse walk` to check the iSCPreboot policy files. Install `apfuse` alongside `aurora-stub` before you start.
+
+Leave the default startup volume unchanged while the upgrade runs. The installer checks its name again after confirmation and backup, before switching defaults or setting aside a policy, and before showing Recovery instructions. If that name changes or cannot be read after staging starts, stay in Linux. Keep the backups and recovery record. Verify which volume is selected before using the printed cancellation command. The checks cannot prevent another process from changing the default between a check and a write.
+
+Before disarming or staging, the installer records the original firmware and startup policy inventory in the selected backup directory. This includes `--stage-only`, which leaves the startup selection alone. A failed stage triggers a fresh inspection before the command reports that the original firmware is back. If the journal is missing, the command only inspects the result. If staging stopped before the helper returned and a journal remains unidentified, stay in Linux and keep the backup directory and journal for inspection.
+
+Before you enter Recovery, run `sudo aurora-upgrade --cancel` from the original Linux session to undo a staged upgrade. Use the same backup directory you selected for the upgrade. If cancellation itself stops during a policy rename, you can repeat the command in that session.
+
+If you chose a custom backup directory or helper, use the cancellation command the installer printed. It includes those options and quotes paths with spaces. If growth required a fresh backup directory, select the directory used for staging. Keep the earlier backup of the smaller container as well.
+
+Cancellation stops before rollback if it cannot find or read the recovery record. Check the path and whether the backup disk is mounted. Older full upgrades with a saved record can still be cancelled. Some older stage-only upgrades wrote a journal without a recovery record. In that case, stay in Linux and keep the journal and backups for manual review. The journal alone cannot tell the installer whether another directory holds a pending startup policy change.
+
+If the firmware is back but the startup selection could not be restored, keep the backup directory and retry cancellation. The installer checks the firmware and policies again and skips a startup selection that already succeeded. A later journal or an unexpected startup selection stops the retry. Finish this recovery before starting another upgrade, even if you choose a different backup directory.
+
+When the original startup volume needs restoring, the installer records the recovery path beside the firmware journal before rollback can remove the journal. This link keeps new attempts on the same Linux installation from overlooking unfinished work. If the backup disk is offline, mount it at the original location and retry cancellation with the staging directory. Keep the link and the recovery record until restoration finishes. Earlier interrupted upgrades may have only the record in their backup directory.
+
+For new upgrades the installer records each intended rename before asking the helper to move the policy. On retry it checks the volume group, file hashes, firmware journal and current startup selection. If the original policy is already back in place, cancellation proceeds directly to firmware rollback. It restores the original startup selection last, after a fresh inspection confirms the original firmware, matching Preboot and Recovery directories, both policy bindings and an empty journal. When the helper lists several generations, each must have a matching boot and Recovery pair. Checks from different generations cannot be combined. An empty journal alone cannot distinguish a completed rollback from a lost journal. Upgrades started with an earlier installer lack these records and retain the earlier cancellation behavior.
+
+Before undo starts, the installer records hashes of the complete journal steps that can remain after an interruption. It checks any pending undo against the last remaining step. A missing journal triggers read-only verification. An unrelated or unrecognized partial journal stops cancellation. Keep the original backup directory and journal if this happens. A partial rollback started before these hashes were saved may require manual review.
+
+The final check also requires a usable startup state and an enrolled Stage 1 bound to its manifest and boot policy. An armed stub can pass if its original enrollment remains intact.
+
+If the policy inventory is ambiguous or the journal or default has changed, keep the fallback selected and preserve the backups and journal for inspection. After Recovery has started, do not cancel or restore an earlier policy. A saved policy alongside a replacement blocks a new upgrade until the earlier upgrade is accounted for. Do not delete the saved policy to make the check pass.
+
+### Upgrade steps
+
 1. Verifies the Mac's system firmware meets the `27.2` floor, the current stub
    is older than `27.2`, the bootloader is 16 KiB aligned, the stub container
    has enough free space (or plans an in-place grow / relocate-and-grow into an
@@ -56,8 +92,8 @@ Linux never collects, stores, or transmits any macOS password:
 4. On a single-stub Mac, temporarily switches the default startup volume to
    macOS (or `--fallback`) and sets aside the stub's old boot policy
    (`aurora-stub policy-retire --from-this-stub --commit`) so Recovery can
-   create a fresh `27.2` policy and enroll the bootloader. If any step fails,
-   the original default startup volume and old firmware are restored
+   create a fresh `27.2` policy and enroll the bootloader. If preparation fails,
+   the installer checks whether it can restore the old state
    automatically.
 5. Prints instructions for authorizing the upgraded volume in Apple’s Startup Disk before entering paired Recovery.
 
@@ -68,6 +104,8 @@ The runner checks the selected volume group and reads its pairing status before 
 Closing the app returns status 75 to the caller. Enrollment is pending. Do not mark the operation complete, swap the installer markers, retry authentication or restart automatically. Verify the selected disk and the updated policy before entering paired power-button Recovery. Only a verified paired session proceeds to the Stage 1 prompt. An ordinary session cannot be converted to a power-button session by selecting a volume.
 
 ## Reading the preflight
+
+A partial `--check` can exit successfully when the stub needs growth or is armed for Finish Installation. In either case the installer skips the firmware dry run. It has not checked the restore image or its paired Recovery image. If you proceed with growth and staging fails, restoring the old firmware leaves the larger container and any partition move in place. Keep the backups.
 
 If inspection fails for the booted group, resolve the reported helper error before retrying. A partial inspection does not establish that an upgrade is in progress. The enrolled Stage 1 and the installer’s pending `boot.bin` are checked separately.
 

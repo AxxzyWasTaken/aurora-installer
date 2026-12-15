@@ -9,6 +9,8 @@ Use the Linux installation booted through the volume you intend to upgrade. Keep
 3. Use a compatible installer and APFS helper. The helper must preserve each Recovery generation's disk image. If a check refuses the hardware, bootloader, space or layout, stop before staging. A hardware trial that used a local build does not qualify a release.
 4. Run `sudo aurora-upgrade` and read the breaking-change confirmation. Use `--grow-stub` only when the plan identifies an appropriate free extent. Check the verified backups of the container and iSCPreboot. Growth must also preserve the partition number, partition UUID, container and volume group. The command does not shrink Linux to make space.
 
+On a laptop, keep the power adapter connected. Before growing the stub, charge the battery above 50%. If the command cannot detect the host battery, check that Linux reports the battery and its charge before retrying. A mouse or keyboard battery does not count.
+
 ## Staging and policy renewal
 
 The installer stages the new firmware from the restore image and verifies personalized boot objects on Preboot and Recovery. Each existing Recovery directory must keep resolving to its own image throughout staging and rollback. Changing the common image while leaving an older signed root pointing to it breaks that guarantee.
@@ -33,3 +35,25 @@ If the check fails, keep the journal and backups and verify the startup selectio
 ## Evidence boundary
 
 A 13.5 to 27.2 conversion on an M1 Pro preserved the original group and booted Linux after policy renewal and two owner-led Recovery visits. It used a test build, manual preparation of free space, owner records and a local launcher. The trial temporarily selected a fallback and restored the target default before the first Recovery visit. That exception required an owner present to recover the machine. It is unsafe for unattended use. This run does not establish compatibility for another firmware generation or qualify the shipping installer.
+
+## Check Wi-Fi and Bluetooth after the upgrade
+
+Linux can report the new startup firmware while the radio drivers still use files from the previous release. On systems with [Aurora's radio firmware service](../tools/wifi-firmware/README.md), connect to the network and check the log for the current boot.
+
+```sh
+sudo journalctl -b -u aurora-wifi-firmware.service --no-pager
+```
+
+- **New files staged for the next boot.** Let the service finish. Verify that the intended startup volume is selected and safe to boot, save your work and restart normally. Check the log again. Avoid reloading radio drivers in a running session, especially over Wi-Fi.
+- **Drivers started with the new files.** Test Wi-Fi and Bluetooth. If the service also confirms that the EFI system partition is current, leave its files in place. A message about the files on disk alone cannot confirm what the running drivers loaded.
+- **Deferred, failed or restored previous files.** Keep the backups and the service log. A deferred download can retry on a later boot with network access. If the service reports a failure or restores files, resolve that result before treating the radios as upgraded.
+- **No service or no log.** Follow the distribution's firmware verification procedure. Radio readiness is still unknown.
+
+### When the firmware archive has warnings
+
+If your distribution provides `aurora-firmware-refresh --check`, “no new files” means the comparison found nothing to add. The archive can include Bluetooth variants and camera tuning for many Macs. A skipped Bluetooth entry or a partial camera tuning count alone cannot tell you whether this Mac has the files it needs.
+
+- For Bluetooth, use the radio service result above. On systems with the Aurora radio tool, `sudo aurora-wifi-firmware check` compares the proposed radio files with the installed set without replacing them. If it reports a missing file for your radio, keep the working files and save the diagnostic.
+- For the camera, try a preview and check the current boot's kernel messages for a missing sensor tuning file or a fallback. A preview can work with fallback tuning. If you cannot confirm which tuning the driver loaded, leave that check open.
+
+Keep the backups while investigating a device failure. An archive count alone is no reason to replace working firmware.

@@ -21,14 +21,19 @@ The disk operations are performed by `aurora-stub` (aurora-silicon/apfs); this
 is the user-facing command.
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import os
 import plistlib
 import re
+import shlex
+import stat
 import subprocess
 import sys
 import uuid
+from contextlib import contextmanager
+from pathlib import Path
 from xml.parsers.expat import ExpatError
 
 _TOOLS_UPGRADE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -42,7 +47,11 @@ GROW_TARGET_MB = 8192
 APFS_BLOCK_SIZE = 4096
 IPSW = ("https://updates.cdn-apple.com/2026FallFCS/c9671975-52db-4fb5-9af2-00217169ba8d/"
         "UniversalMac_27.2_26B123_Restore.ipsw")
+POWER_SUPPLIES = Path("/sys/class/power_supply")
 CHOSEN = "/proc/device-tree/chosen/"
+WRITER_LOCK = "/run/aurora-upgrade.lock"
+JOURNAL_DIR = "/var/lib/aurora-stub"
+BACKUP_DIR = "/var/lib/aurora-upgrade"
 ISC_TYPE = "69646961-6700-11aa-aa11-00306543ecac"
 APFS_TYPE = "7c3457ef-0000-11aa-aa11-00306543ecac"
 
@@ -83,19 +92,89 @@ Next steps:
      volume started Linux, even if both volumes use macOS {target} firmware.
 
 To undo everything before visiting Recovery (while still in Linux):
-  sudo aurora-upgrade --cancel
+  {cancel}
 """
 
 STAGE_ONLY_STEPS = """
 The new macOS {target} firmware is staged. The old policy is still live.
 Stay in Linux. Do not enter Recovery from this checkpoint.
 Cancel staging before running the full upgrade.
-  sudo aurora-upgrade --cancel
+  {cancel}
 """
 
 
 class Stop(Exception):
     pass
+
+
+class StartupChanged(Stop):
+    """A startup choice made since preflight must survive a stopped upgrade."""
+
+
+def check_external_power(*, growing=False):
+    """Recheck the host supplies before each upgrade step that can write."""
+
+    def attribute(path):
+        # Only trim normal sysfs line padding. str.strip() alone also drops
+        # control characters that can turn a malformed reading into "1".
+        value = path.read_text(encoding="ascii").strip(" \t\r\n")
+        if not value.isprintable():
+            raise Stop(f"Cannot check external power. Invalid reading at {path}. Check the power supply.")
+        return value
+
+    def optional(path):
+        try:
+            return attribute(path)
+        except FileNotFoundError:
+            return None
+
+    battery = online = False
+    mains_seen = mains_online = False
+    adapters = ("Mains", "USB")
+    if growing:
+        adapters += ("USB_DCP", "USB_CDP", "USB_ACA", "USB_C", "USB_PD", "USB_PD_DRP")
+    try:
+        for supply in POWER_SUPPLIES.iterdir():
+            # Drivers may omit scope on system supplies. Only exclude explicit peripherals.
+            if optional(supply / "scope") == "Device":
+                continue
+            kind = attribute(supply / "type")
+            if kind == "Battery":
+                if optional(supply / "present") not in (None, "1"):
+                    raise Stop("Cannot confirm power from the host battery. Check the battery and try again.")
+                if growing:
+                    if (optional(supply / "status") or "").lower() == "discharging":
+                        raise Stop("The host battery is discharging. Check the power adapter "
+                                   "before growing the stub.")
+                    charge = optional(supply / "capacity") or ""
+                    if not re.fullmatch(r"[0-9]{1,3}", charge) or not 50 < int(charge) <= 100:
+                        raise Stop("Stub growth requires a battery reading above 50%. "
+                                   "Connect the power adapter and check the battery.")
+                battery = True
+            elif kind in adapters:
+                connected = optional(supply / "online") == "1"
+                online |= connected
+                if kind == "Mains":
+                    mains_seen = True
+                    mains_online |= connected
+            elif growing:
+                raise Stop(f"Cannot grow the stub with an unrecognized host power supply at {supply}.")
+        if not battery:
+            # A missing driver can leave a laptop with only its AC adapter visible.
+            try:
+                chassis = (Path(CHOSEN).parent / "chassis-type").read_bytes()
+            except FileNotFoundError:
+                chassis = b""
+            if chassis.removesuffix(b"\0") not in (b"desktop", b"all-in-one", b"server"):
+                raise Stop("Cannot confirm power without a host battery reading. "
+                           "Check the battery driver and try again.")
+            # Idle USB-C ports on a Mac mini don't measure its AC input.
+            if growing and mains_seen and not mains_online:
+                raise Stop("Cannot confirm external power. Check the mains supply before growing the stub.")
+    except (OSError, UnicodeDecodeError) as e:
+        raise Stop(f"Cannot check external power. Check the power adapter and try again. {e}") from e
+    if battery and not online:
+        raise Stop("Connect the power adapter to this Mac and try again. Keep any existing backups.")
 
 
 def out(*cmd):
@@ -199,6 +278,138 @@ def check_stage1_alignment(inspect_text, target=TARGET):
             raise Stop(f"Finish Installation's boot.bin is not 16 KiB aligned ({line}). "
                        f"Replace the installer payload before upgrading to macOS {target}. "
                        "The enrolled Stage 1 is checked separately. Nothing was changed.")
+
+
+def policy_snapshot(listing, group):
+    """Hash the policy inventory, ignoring only the target directory rename."""
+    live = f"/{group}/LocalPolicy".casefold()
+    saved = live + ".before-upgrade"
+    roots, files = set(), {}
+    for row in listing.splitlines():
+        fields = row.split("\t")
+        path = fields[0].casefold()
+        parts = path.split("/")
+        if len(parts) < 3 or parts[2] not in ("localpolicy", "localpolicy.before-upgrade"):
+            continue
+        root = "/".join(parts[:3])
+        if root in (live, saved):
+            roots.add(root)
+            path = live + path[len(root):]
+        if len(fields) != 12:
+            raise Stop("Incomplete startup policy listing. Keep the backup and do not restart.")
+        if len(parts) == 3 and fields[1] == "d":
+            continue
+        if (fields[1] != "f" or not re.fullmatch(r"[0-9a-f]{64}", fields[-1])
+                or not fields[6].isdigit() or int(fields[6]) == 0):
+            raise Stop("Cannot verify a startup policy file. Keep the backup and do not restart.")
+        if path in files:
+            raise Stop("Ambiguous saved startup policy. Keep the backup and do not restart.")
+        files[path] = fields[-1]
+    if len(roots) != 1:
+        raise Stop("Missing or ambiguous saved startup policy. Keep the backup and do not restart.")
+    # The target must have a matching main and Recovery pair in one generation.
+    if not any(re.fullmatch(re.escape(live) + r"/[0-9a-f]{96}\.img4", path)
+               and path[:-5] + ".recovery.img4" in files for path in files):
+        raise Stop("The startup policy pair is incomplete. Keep the backup and do not restart.")
+    digest = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+    return saved in roots, digest
+
+
+def rollback_prefixes(journal):
+    """Hash only whole steps. Version 1 rollback removes steps newest first."""
+    if not journal.startswith(b"aurora-stub journal 1\n"):
+        return [hashlib.sha256(journal).hexdigest()]
+    prefixes = []
+    digest = hashlib.sha256()
+    for line in journal.splitlines(keepends=True):
+        if line.startswith(b"step\t"):
+            prefixes.append(digest.hexdigest())
+        digest.update(line)
+    # No header-only journal. The helper removes the file after the last step.
+    return prefixes[1:] + [digest.hexdigest()]
+
+
+def matches_rollback(journal, prefixes):
+    if hashlib.sha256(journal).hexdigest() in prefixes:
+        return True
+    if not journal.startswith(b"aurora-stub journal 1\n"):
+        return False
+    # An interrupted undo appends a pending step before committing APFS.
+    # Require the exact preceding checkpoint and the inverse of its last
+    # step. Only the helper can settle whether that undo actually landed.
+    original, sep, undo = journal.rpartition(b"\nstep\tundo ")
+    if not sep or not journal.endswith(b"\n") or hashlib.sha256(original + b"\n").hexdigest() not in prefixes:
+        return False
+    _, sep, step = original.rpartition(b"\nstep\t")
+    header, *ops = step.split(b"\n")
+    pending, *actual = undo[:-1].split(b"\n")
+    name, tab, xid = header.rpartition(b"\t")
+    if not sep or not tab or not xid.isdigit() or pending != name + b"\tpending":
+        return False
+
+    # aurora-stub edit::inverse removes a newly made directory as a unit.
+    # A remove's entry count is observed at commit, not a path to undo.
+    mkdir = b"op\tmkdir\t"
+    dirs = tuple(op.removeprefix(mkdir).lower() + b"/" for op in ops if op.startswith(mkdir))
+    expected = []
+    for op in reversed(ops):
+        fields = op.split(b"\t")
+        if len(fields) < 3 or fields[0] != b"op":
+            return False
+        kind, path = fields[1:3]
+        if kind == b"rename" and len(fields) == 4:
+            expected.append(b"op\trename\t" + fields[3] + b"\t" + path)
+        elif kind in (b"write", b"mkdir", b"symlink"):
+            if not path.lower().startswith(dirs):
+                expected.append(b"op\tremove\t" + path)
+        else:
+            return False
+    for i, op in enumerate(actual):
+        if op.startswith(b"op\tremove\t"):
+            actual[i], _, count = op.rpartition(b"\t")
+            if not re.fullmatch(rb"[1-9][0-9]*", count):
+                return False
+    return bool(expected) and actual == expected
+
+
+def restored_policy_pairs(report):
+    """Require both bindings on each role in each reported policy generation."""
+    # The inventory digest separately verifies full file names and hashes.
+    # inspect abbreviates the name and adds headings for multiple generations.
+    sections = re.split(r"^LocalPolicy \(.*?, read only\):$", report, flags=re.MULTILINE)
+    if len(sections) != 2:
+        return False
+    policy = sections[1].lstrip("\n")
+    policy = re.split(r"^\S", policy, maxsplit=1, flags=re.MULTILINE)[0]
+    generation = None
+    roles = []
+    checks = ["    nsih is Preboot's boot/active: yes", "    nsih is the Restore bundle's ticket: yes"]
+    pair = [checks + [
+        "    coih is SHA-384 of the fuOS manifest: yes",
+        "    coih names the enrolled object: yes",
+        "    the enrolled object carries that manifest: yes",
+    ], checks]
+    for line in policy.splitlines():
+        if line.startswith("  generation "):
+            header = re.fullmatch(r"  generation ([0-9a-fA-F]{16})…:", line)
+            if not header or (generation is not None and roles != pair):
+                return False
+            generation = header[1].lower()
+            roles = []
+        elif line.startswith(("  boot", "  recovery")):
+            role = re.fullmatch(r"  (boot|recovery) policy ([0-9a-fA-F]{16})…", line)
+            if not role or len(roles) >= 2 or role[1] != ("boot", "recovery")[len(roles)]:
+                return False
+            if generation is None:
+                generation = role[2].lower()
+            if role[2].lower() != generation:
+                return False
+            roles.append([])
+        elif line.startswith(("    nsih is ", "    coih is ", "    coih names ", "    the enrolled object ")):
+            if not roles:
+                return False
+            roles[-1].append(line)
+    return roles == pair
 
 
 def parse_container_space(inspect_text):
@@ -353,6 +564,16 @@ def plan_stub_growth(sfdisk_data, stub_device, target_bytes=GROW_TARGET_MB << 20
     }
 
 
+def kernel_extent(device):
+    """Read Linux partition bounds in bytes, including on 4Kn disks."""
+    st = os.stat(device)
+    if not stat.S_ISBLK(st.st_mode):
+        raise Stop(f"{device} is no longer a block device.")
+    entry = Path("/sys/dev/block") / f"{os.major(st.st_rdev)}:{os.minor(st.st_rdev)}"
+    # Linux reports both sysfs values in 512-byte units regardless of GPT sector size.
+    return tuple(int((entry / field).read_text(encoding="ascii")) * 512 for field in ("start", "size"))
+
+
 def parent_disk_of(part_device):
     """Return the parent whole-disk path (e.g. /dev/nvme0n1 for /dev/nvme0n1p7)."""
     pkname = out("lsblk", "-rnpo", "PKNAME", part_device).strip().splitlines()
@@ -479,7 +700,33 @@ def select_fallback(stub_name, current_default, volumes, requested=None, *, elig
                "LocalPolicy files. Nothing was changed.")
 
 
+@contextmanager
+def writer_lock():
+    # Backup directories can differ. All writers share the startup selection
+    # and must serialize before reading the booted volume or planning growth.
+    try:
+        fd = os.open(WRITER_LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    except OSError as e:
+        raise Stop(f"Cannot open the upgrade lock at {WRITER_LOCK}: {e}") from e
+    try:
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise Stop(f"Invalid upgrade lock at {WRITER_LOCK}.")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as e:
+            raise Stop("An upgrade or cancellation is already running. Wait for it to finish.") from e
+        except OSError as e:
+            raise Stop(f"Cannot acquire the upgrade lock at {WRITER_LOCK}: {e}") from e
+        yield fd
+    finally:
+        # Never unlink or explicitly unlock. A helper can outlive the wrapper
+        # and still hold a reference to the same open file description.
+        os.close(fd)
+
+
 class Upgrade:
+    writer_fds = ()
+
     def __init__(self, a):
         self.tool = a.aurora_stub
         self.bless = a.aurora_bless
@@ -532,7 +779,10 @@ class Upgrade:
             elif len(groups) == 1 and not r.returncode and usable_stub_policy(r.stdout):
                 self.fallback_stubs.add((dev, groups[0]))
         if not self.stub:
-            raise Stop("cannot find the startup volume Linux was started from")
+            # An unreadable journal can stop inspection before it prints a group.
+            raise Stop("cannot find the startup volume Linux was started from. "
+                       "Keep any upgrade record, journal and backups. Do not retry a write. "
+                       "Check aurora-stub inspect for errors on the startup volume.")
         for line in self.state.splitlines():
             f = line.split()
             if line.startswith("container "):
@@ -545,8 +795,52 @@ class Upgrade:
         self.fallback = None
         self.switch_default = False
 
+    def check_upgrade_record(self):
+        # Both flows share the firmware journal. Only upgrade-stub can
+        # interpret its own saved transaction, even before the first step
+        # or after journal close. Older releases have no such file.
+        try:
+            container = str(uuid.UUID(self.container)).upper()
+        except ValueError as e:
+            raise Stop("Cannot identify the upgrade record.") from e
+        path = os.path.join(JOURNAL_DIR, container + ".upgrade-state.json")
+        status = [self.tool, "upgrade-stub", "--status", *self.args()]
+        message = (f"Cannot confirm completion of the upgrade recorded at {path}. "
+                   "Keep the records and backups. Do not restart or roll back. "
+                   f"Check with `sudo {shlex.join(status)}`.")
+        try:
+            mode = os.lstat(path).st_mode
+        except FileNotFoundError:
+            return
+        except OSError as e:
+            raise Stop(message) from e
+        if not stat.S_ISREG(mode):
+            raise Stop(message)
+        try:
+            result = subprocess.run(status, capture_output=True, text=True)
+        except (OSError, UnicodeError) as e:
+            raise Stop(message) from e
+        lines = result.stdout.splitlines()
+        phases = [line for line in lines if line.startswith("  upgrade state:")]
+        flags = [line for line in lines if line.startswith("  saved flags:")]
+        if (result.returncode or phases != [f"  upgrade state:   finalized ({path})"]
+                or len(flags) != 1 or not re.fullmatch(
+                    r"  saved flags:     retired=(?:yes|NO), commit_sent=(yes|NO), "
+                    r"committed=\1, ambiguous=NO", flags[0])
+                or any(line.startswith("  ACTION REQUIRED:") for line in lines)):
+            raise Stop(message)
+
     def args(self):
         return ["--device", self.stub, "--container-uuid", self.container, "--isc", self.isc]
+
+    def cancel_command(self):
+        command = ["sudo", "aurora-upgrade", "--cancel"]
+        if self.backups != BACKUP_DIR:
+            command.extend(["--backup-dir", os.path.join(os.getcwd(), self.backups)])
+        for name, path in (("aurora-stub", self.tool), ("aurora-bless", self.bless), ("apfuse", self.apfuse)):
+            if path != name:
+                command.extend(["--" + name, os.path.join(os.getcwd(), path) if os.sep in path else path])
+        return shlex.join(command)
 
     def state_path(self):
         return f"{self.backups}/{self.container}-state.json"
@@ -557,30 +851,93 @@ class Upgrade:
         with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, sort_keys=True)
             f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, self.state_path())
+        self.sync_state_dir()
+
+    def sync_state_dir(self):
+        self.sync_directory(self.backups)
+
+    @staticmethod
+    def sync_directory(directory):
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
     def load_state(self):
+        # The helper journal is shared across backup directories. Its presence
+        # cannot distinguish an older upgrade from a missing staging directory.
+        path = self.state_path()
+        message = (f"Cannot confirm the recovery record at {path}. Do not restart. "
+                   "Keep the backups and journal. Check the original --backup-dir used for staging "
+                   "before retrying. Older upgrades without a record need manual review.")
         try:
-            with open(self.state_path(), "r", encoding="utf-8") as f:
-                return json.load(f)
-        except FileNotFoundError:
-            return {}
+            with open(path, "r", encoding="utf-8") as f:
+                state = json.load(f)
+        except (OSError, ValueError) as e:
+            raise Stop(message) from e
+        # Even the original full upgrade recorded both startup selections and
+        # both flags. Stage-only records can have null selections.
+        if (not isinstance(state, dict) or state.get("container") != self.container
+                or state.get("name") != self.name
+                or not isinstance(state.get("switched_default"), bool)
+                or not isinstance(state.get("retired_policy"), bool)
+                or not isinstance(state.get("stage_only", False), bool)
+                or "original_default" not in state or "fallback" not in state):
+            raise Stop(message)
+        if state.get("stage_only"):
+            if ("policy_digest" not in state or state["switched_default"] or state["retired_policy"]
+                    or "policy_action" in state):
+                raise Stop(message)
+        elif not all(isinstance(state[k], str) and state[k] for k in ("original_default", "fallback")):
+            raise Stop(message)
+        if "policy_digest" in state:
+            if (state.get("group") != self.group or state.get("source_firmware", self.old) != self.old
+                    or (state["retired_policy"] and "policy_action" not in state)):
+                raise Stop(message)
+        elif any(k in state for k in ("group", "source_firmware", "journal_digest", "policy_action",
+                                      "rollback_prefixes", "rollback_verified")):
+            raise Stop(message)
+        return state
 
     def remove_state(self):
         try:
             os.remove(self.state_path())
+            self.sync_state_dir()
         except FileNotFoundError:
             pass
 
+    def run_helper(self, cmd, **kw):
+        return subprocess.run(cmd, pass_fds=self.writer_fds, **kw)
+
     def run(self, command, *more, **kw):
         sys.stdout.flush()
-        return subprocess.run([self.tool, command, *self.args(), *more], **kw).returncode
+        return self.run_helper([self.tool, command, *self.args(), *more], **kw).returncode
 
     def get_default_volume(self):
         try:
             return out(self.bless, "--get-boot").strip()
         except (OSError, subprocess.CalledProcessError) as e:
             raise Stop(f"cannot read the default startup volume via {self.bless}: {e}")
+
+    def require_default(self, expected, *, staged=False):
+        if self.stage_only:
+            return
+        try:
+            current = self.get_default_volume()
+        except (Stop, UnicodeError):
+            reason = "Cannot confirm the default startup volume."
+        else:
+            if current == expected:
+                return
+            reason = "The default startup volume changed during the upgrade."
+        if staged:
+            raise StartupChanged(f"{reason} Do not restart. Keep the backups and recovery record. "
+                                 f"Check the startup selection before cancelling with `{self.cancel_command()}`.")
+        raise StartupChanged(f"{reason} Check the selection before starting the upgrade again.")
 
     def list_volumes(self):
         try:
@@ -617,7 +974,7 @@ class Upgrade:
                 if len(groups) == 1 and groups[0] in allowed and aliases[name.casefold()] == set(groups)}
 
     def set_default_volume(self, name):
-        r = subprocess.run([self.bless, "--set-boot", name, "-y"])
+        r = self.run_helper([self.bless, "--set-boot", name, "-y"])
         if r.returncode != 0:
             raise Stop(f'could not set default startup volume to "{name}"')
         actual = self.get_default_volume()
@@ -631,6 +988,7 @@ class Upgrade:
         return self.run("update-firmware", *more, *cmd)
 
     def check(self):
+        self.check_upgrade_record()
         print(f'Startup volume   "{self.name}" ({self.stub}), macOS {self.old} firmware')
         print(f"System firmware  {self.system}")
         if number(self.system) < number(TARGET):
@@ -640,7 +998,9 @@ class Upgrade:
             raise Stop(f"already on macOS {self.old} firmware: nothing to upgrade")
         if not re.search(r"^journal .+: no update in progress$", self.state, re.MULTILINE):
             if re.search(r"^journal .+:\n(?:  [^\n]+\n)*?  firmware-[^ ]+ on ", self.state, re.MULTILINE):
-                raise Stop("a firmware update is in progress. Use --cancel only before Recovery starts.")
+                self.load_state()
+                raise Stop("A firmware update is in progress. Only before Recovery starts, "
+                           f"cancel with `{self.cancel_command()}`.")
             raise Stop("inspection did not confirm an empty update journal. Check aurora-stub inspect first.")
         # Check before disarming or changing partition geometry. Older
         # helpers swap the image shared by the old and new boot directories.
@@ -648,7 +1008,10 @@ class Upgrade:
             raise Stop("Update aurora-stub before continuing. This version cannot confirm "
                        "that each Recovery generation will keep its matching disk image. "
                        "Nothing was changed.")
+        if not self.grow_stub_opt:
+            check_external_power()
         check_stage1_alignment(self.state, TARGET)
+        self.require_no_recovery_record()
         check_recovery_app(self.apfuse, self.stub, self.state)
         for dev, report in self.armed_siblings.items():
             if "state: incomplete: armed with an invalid recovery app" in report.stdout.splitlines():
@@ -657,6 +1020,12 @@ class Upgrade:
                 raise Stop(f"cannot inspect the armed Recovery app on {dev}. Nothing was changed.")
             check_recovery_app(self.apfuse, dev, report.stdout)
         self.check_space()
+        # Select the power policy after the read-only plan determines if growth is needed.
+        if self.grow_stub_opt:
+            check_external_power(growing=bool(self.grow_plan))
+        retired, self.policy_digest = self.read_policy()
+        if retired:
+            raise Stop("This volume already has a saved startup policy. Verify the previous upgrade first.")
         if not self.stage_only:
             self.default = self.get_default_volume()
             volumes = self.list_volumes()
@@ -686,6 +1055,12 @@ class Upgrade:
         plan = plan_stub_growth(sfdisk_data, self.stub, self.grow_target_mb << 20)
         if plan["disk"] != disk:
             raise Stop(f"GPT device does not match {disk}. Nothing was changed.")
+        partition_mb = (plan["old_size"] * plan["sector_size"]) >> 20
+        if partition_mb > total_mb:
+            raise Stop(f"{self.stub} already spans {partition_mb} MiB, but APFS reports {total_mb} MiB. "
+                       "A previous resize may be incomplete. Keep all backups. Do not increase "
+                       "--grow-target-mb. Check the partition mapping and APFS before retrying. "
+                       "No changes made on this attempt.")
         if plan.get("reason") == "already-large-enough":
             raise Stop(f"{self.stub} already spans at least {self.grow_target_mb} MiB but its container "
                        f"has only {free_mb} MiB free. Check the partition and APFS sizes before choosing "
@@ -748,6 +1123,109 @@ class Upgrade:
         if src_hash.digest() != dst_hash.digest():
             raise Stop(f"SHA-256 verification failed after copying {src_dev} into {dst_disk}")
 
+    def restore_marker(self):
+        return os.path.join(JOURNAL_DIR, str(uuid.UUID(self.container)).upper() + ".startup-restore")
+
+    def restore_target(self):
+        # Resolve directory aliases, but never redirect recovery via a file link.
+        return os.path.join(os.path.realpath(self.backups), os.path.basename(self.state_path()))
+
+    def check_restore_marker(self, *, resume=False):
+        # Read the link itself. Even an unmounted backup must block a new upgrade.
+        marker = self.restore_marker()
+        try:
+            target = os.readlink(marker)
+        except FileNotFoundError:
+            return False
+        except OSError as e:
+            raise Stop(f"Cannot check for a previous upgrade at {marker}. Keep the backups.") from e
+        if resume and target == self.restore_target():
+            return True
+        raise Stop(f"A previous upgrade still needs startup restoration. Check its recovery record "
+                   f"at {target!r}. Use the original --backup-dir for cancellation. Do not restart.")
+
+    def reserve_startup_restore(self, state):
+        # Rollback can remove the journal before the startup selection is back.
+        # Publish the location atomically. Never replace another recovery path.
+        if not state["switched_default"]:
+            return
+        try:
+            try:
+                os.symlink(self.restore_target(), self.restore_marker())
+            except FileExistsError:
+                if not self.check_restore_marker(resume=True):
+                    raise Stop("Startup restoration changed. Keep the backups and do not restart.")
+            self.sync_directory(JOURNAL_DIR)
+        except OSError as e:
+            raise Stop("Cannot record pending startup restoration. Keep the backups and do not restart.") from e
+
+    def require_no_recovery_record(self):
+        self.check_restore_marker()
+        # A failed default restore leaves state even after the firmware
+        # journal is gone. Starting again would lose the original selection.
+        try:
+            os.lstat(self.state_path())
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            raise Stop(f"Cannot check for a previous upgrade at {self.state_path()}: {e}") from e
+        else:
+            raise Stop(f"A previous upgrade still has a recovery record at {self.state_path()}. "
+                       "Check that upgrade before starting another. Keep the backups.")
+
+    def require_growth_state(self):
+        self.check_upgrade_record()
+        self.require_no_recovery_record()
+        if self.read_journal(allow_missing=True) is not None:
+            raise Stop("A firmware journal appeared during stub growth. Keep the backups and check the pending update.")
+        self.require_default(self.default)
+
+    def check_growth_inputs(self, disk, backup, dump, *, sync=False):
+        self.require_growth_state()
+        try:
+            current = out("sfdisk", "-d", disk)
+        except (OSError, subprocess.CalledProcessError, UnicodeError) as e:
+            raise Stop(f"Cannot recheck the partition table on {disk}. Keep the backups.") from e
+        if current != dump:
+            raise Stop(f"GPT dump changed on {disk}. Keep the original backup at {backup} and check the layout.")
+        self.verify_gpt_backup(backup, dump, sync=sync)
+        check_external_power(growing=True)
+
+    def save_gpt_backup(self, path, dump):
+        # A previous attempt can leave a valid recovery copy. Never truncate it.
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            pass
+        except OSError as e:
+            raise Stop(f"Cannot create the partition table backup at {path}. Check the backup directory.") from e
+        else:
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(dump.encode("utf-8"))
+                    f.flush()
+            except OSError as e:
+                raise Stop(f"Cannot finish the partition table backup at {path}. Keep all backups and check storage.") from e
+
+    def verify_gpt_backup(self, path, dump, *, sync):
+        expected = dump.encode("utf-8")
+
+        def open_backup(name, flags):
+            return os.open(name, flags | os.O_NONBLOCK | os.O_NOFOLLOW)
+
+        try:
+            with open(path, "rb", opener=open_backup) as f:
+                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode) or f.read(len(expected) + 1) != expected:
+                    raise Stop(f"Partition table backup {path} does not match the current GPT. "
+                               "Keep all backups and check the disk layout before retrying.")
+                if sync:
+                    # Also sync a matching file left by an interrupted attempt.
+                    os.fsync(f.fileno())
+            if sync:
+                self.sync_state_dir()
+        except OSError as e:
+            raise Stop(f"Cannot verify the partition table backup at {path}. Keep all backups and check storage.") from e
+
     def recheck_growth(self, disk):
         """The user prompt, backup and relocation copy can each take minutes."""
         try:
@@ -760,6 +1238,34 @@ class Upgrade:
         except (OSError, subprocess.CalledProcessError, ValueError) as e:
             raise Stop(f"could not recheck the growth plan on {disk}: {e}") from e
 
+    def verify_published_growth(self, backup, dump):
+        """A successful partx invocation alone does not verify the live mapping."""
+        plan = self.grow_plan
+        disk = plan["disk"]
+        pt = self.grow_layout["partitiontable"]
+        expected = dict(pt, partitions=[
+            dict(part, start=plan["new_start"], size=plan["new_size"])
+            if part["node"] == self.stub else part for part in pt["partitions"]
+        ])
+        try:
+            refresh = self.run_helper(["partx", "-u", "--nr", str(plan["part_index"]), disk])
+            if refresh.returncode:
+                raise Stop(f"Linux could not refresh {self.stub} on {disk}.")
+            if self.run_helper(["blockdev", "--flushbufs", self.stub]).returncode:
+                raise Stop(f"Linux could not flush the buffers for {self.stub}.")
+            current = json.loads(out("sfdisk", "--json", disk))
+            if current != dict(self.grow_layout, partitiontable=expected) or parent_disk_of(self.stub) != disk:
+                raise Stop("The partition table differs from the intended layout.")
+            bounds = plan["new_start"] * plan["sector_size"], plan["target_bytes"]
+            if kernel_extent(self.stub) != bounds:
+                raise Stop("Linux still reports a different partition offset or size.")
+            self.verify_gpt_backup(backup, dump, sync=False)
+            self.require_growth_state()
+            check_external_power(growing=True)
+        except (OSError, subprocess.CalledProcessError, ValueError, Stop) as e:
+            raise Stop(f"The partition table changed but APFS resize has not started. {e} "
+                       f"Keep all backups in {self.backups}. Check the layout before retrying.") from e
+
     def grow_stub(self):
         """Execute a pre-validated grow-in-place or relocate-and-grow plan on `self.stub`."""
         plan = self.grow_plan
@@ -767,9 +1273,10 @@ class Upgrade:
             return
         disk = plan["disk"]
         gpt_backup = f"{self.backups}/{self.container}-gpt-before-grow.sfdisk"
-        gpt_dump = out("sfdisk", "-d", disk)
-        with open(os.open(gpt_backup, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-            f.write(gpt_dump)
+        try:
+            gpt_dump = out("sfdisk", "-d", disk)
+        except (OSError, subprocess.CalledProcessError, UnicodeError) as e:
+            raise Stop(f"Cannot read the partition table on {disk}. Keep the backups.") from e
 
         # Update ONLY this stub's partition start+size in the GPT dump, keeping
         # partition index, PARTUUID, type GUID, name, and attributes unchanged.
@@ -781,24 +1288,24 @@ class Upgrade:
             raise Stop(f"cannot match {self.stub} to its planned geometry in the GPT dump of {disk}")
 
         self.recheck_growth(disk)
+        self.save_gpt_backup(gpt_backup, gpt_dump)
+        self.check_growth_inputs(disk, gpt_backup, gpt_dump, sync=True)
         if plan["mode"] == "relocate-and-grow":
             byte_len = plan["old_size"] * plan["sector_size"]
             byte_off = plan["new_start"] * plan["sector_size"]
             print(f"Copying {self.stub} ({byte_len >> 20} MB) verbatim to {disk} LBA {plan['new_start']} ...")
             self._copy_and_verify_extent(self.stub, disk, byte_off, byte_len)
             self.recheck_growth(disk)
+            self.check_growth_inputs(disk, gpt_backup, gpt_dump)
 
-        r = subprocess.run(["sfdisk", "--no-reread", disk], input=patched_gpt, text=True)
+        r = self.run_helper(["sfdisk", "--no-reread", disk], input=patched_gpt, text=True)
         if r.returncode != 0:
             raise Stop(f"sfdisk failed updating {self.stub} on {disk}; backup is in {gpt_backup}")
-        r = subprocess.run(["partx", "-u", "--nr", str(plan["part_index"]), disk])
-        if r.returncode != 0:
-            raise Stop(f"partx -u failed for {self.stub}; backup is in {gpt_backup}")
-        subprocess.run(["blockdev", "--flushbufs", self.stub], stderr=subprocess.DEVNULL)
+        self.verify_published_growth(gpt_backup, gpt_dump)
 
         target_blocks = plan["target_bytes"] // APFS_BLOCK_SIZE
         print(f"Growing APFS container {self.stub} to {target_blocks} blocks ({plan['target_bytes'] >> 20} MB) ...")
-        r = subprocess.run([self.apfuse, "resize", str(target_blocks), self.stub])
+        r = self.run_helper([self.apfuse, "resize", str(target_blocks), self.stub])
         if r.returncode != 0:
             raise Stop(f"apfuse resize failed on {self.stub}; backups are in {self.backups}")
         r = subprocess.run([self.apfuse, "space", "--check-allocation", self.stub])
@@ -841,8 +1348,11 @@ class Upgrade:
             print(f"Verifying existing backup {path} ...")
             if not self._verify_backup(dev, path):
                 raise Stop(
-                    f"existing backup {path} failed verification (corrupt or does not match {dev}); "
-                    "remove or move it aside and retry. Nothing was changed."
+                    f"The existing backup {path} failed verification against {dev}. "
+                    "Growth can leave a valid backup of the smaller container. "
+                    "Keep all backups and check for a pending upgrade. If none is pending, "
+                    "retry with --backup-dir pointing to a new empty directory. "
+                    "Use that same directory for --cancel if needed. No upgrade started."
                 )
             print(f"Backup           {path} (verified, kept from before)")
             return
@@ -855,7 +1365,7 @@ class Upgrade:
         try:
             with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
                 with open(dev, "rb") as d:  # zstd refuses a block device's name
-                    subprocess.run(["zstd", "-q", "-T0", "-3", "-c"], check=True, stdin=d, stdout=f)
+                    self.run_helper(["zstd", "-q", "-T0", "-3", "-c"], check=True, stdin=d, stdout=f)
         except (OSError, subprocess.CalledProcessError) as e:
             try:
                 os.remove(tmp)
@@ -888,6 +1398,8 @@ class Upgrade:
                 f"\n  * Before staging, it will {self.grow_plan['mode']} {self.stub} "
                 f"to {self.grow_target_mb} MB (keeping the same partition, PARTUUID, "
                 "container UUID, and volume group)."
+                "\n  * The installer checks the restore image after growth. If staging fails,"
+                "\n    the larger container and new partition layout stay in place."
             )
         recovery_note = (
             "Stage only. Stay in Linux and cancel staging before the full upgrade."
@@ -907,6 +1419,153 @@ class Upgrade:
         if input("Type UPGRADE to go on, anything else to stop: ").strip() != "UPGRADE":
             raise Stop("stopped. Nothing was changed.")
 
+    def read_policy(self):
+        try:
+            info = out(self.apfuse, "info", self.isc)
+            slots = re.findall(r"^volume slot ([0-9]+): iSCPreboot$", info, re.MULTILINE)
+            if len(slots) != 1:
+                raise Stop("Cannot identify the iSCPreboot volume for startup policy checks.")
+            listing = out(self.apfuse, "walk", "--no-xattrs", f"--volume={slots[0]}", self.isc)
+        except (OSError, subprocess.CalledProcessError) as e:
+            raise Stop(f"Cannot read startup policies via {self.apfuse}.") from e
+        return policy_snapshot(listing, self.group)
+
+    def read_journal(self, *, allow_missing=False):
+        # aurora-stub's default journal is scoped to the APFS container.
+        if not re.fullmatch(r"[0-9a-fA-F-]{36}", self.container):
+            raise Stop("Cannot identify the firmware journal.")
+        try:
+            with open(os.path.join(JOURNAL_DIR, self.container + ".journal"), "rb") as f:
+                data = f.read()
+        except FileNotFoundError as e:
+            if allow_missing:
+                return None
+            raise Stop("Missing firmware journal. Keep the fallback selected.") from e
+        except OSError as e:
+            raise Stop("Cannot read the firmware journal. Keep the fallback selected.") from e
+        if not data:
+            raise Stop("Empty firmware journal. Keep the fallback selected.")
+        return data
+
+    def journal_digest(self):
+        return hashlib.sha256(self.read_journal()).hexdigest()
+
+    def rollback_needed(self, state):
+        if "policy_digest" not in state:
+            self.reserve_startup_restore(state)
+            return True
+        journal = self.read_journal(allow_missing=True)
+        if journal is None:
+            # A lost final reply is possible. Only perform read-only verification.
+            return False
+        if not state.get("journal_digest"):
+            raise Stop("Staging stopped before the firmware journal could be identified. "
+                       "Keep the backups and journal for inspection. Do not restart.")
+        if "rollback_prefixes" not in state:
+            if hashlib.sha256(journal).hexdigest() != state.get("journal_digest"):
+                raise Stop("Firmware journal changed before rollback. Keep the backups and do not restart.")
+            state["rollback_prefixes"] = rollback_prefixes(journal)
+            self.save_state(state)
+        elif not matches_rollback(journal, state["rollback_prefixes"]):
+            raise Stop("Cannot match the remaining firmware journal. Keep the backups and do not restart.")
+        self.reserve_startup_restore(state)
+        return True
+
+    def reconcile_policy(self, state):
+        """Recover a lost helper reply without replaying an already completed rename."""
+        retired, digest = self.read_policy()
+        if (state.get("container") != self.container or state.get("group") != self.group
+                or state.get("source_firmware", self.old) != self.old
+                or state.get("policy_digest") != digest or state.get("journal_digest") != self.journal_digest()
+                or self.get_default_volume() != state.get("fallback")):
+            raise Stop("Startup policy, journal or default changed. Keep the backups and do not restart.")
+        if retired and state["policy_action"] == "check":
+            raise Stop("Another operation set aside the startup policy. Keep the fallback selected.")
+        return retired
+
+    def restore_policy(self, state):
+        if "policy_action" in state:
+            if state["policy_action"] not in ("check", "retire", "retired", "restore"):
+                raise Stop("Unknown startup policy operation. Keep the fallback selected.")
+            if self.reconcile_policy(state):
+                state["policy_action"] = "restore"
+                self.save_state(state)
+                if self.run("policy-restore", "--commit") or self.reconcile_policy(state):
+                    raise Stop("Could not verify startup policy restoration. Do not restart.")
+            state.pop("policy_action")
+            state["retired_policy"] = False
+            self.save_state(state)
+        elif state.get("retired_policy"):
+            # Compatibility with state written before durable rename intents.
+            if self.run("policy-restore", "--commit"):
+                raise Stop("could not restore the old startup policy; do not restart; "
+                           f"the backups are in {self.backups}")
+            state["retired_policy"] = False
+            self.save_state(state)
+
+    def check_restored_policy(self, state):
+        if "policy_digest" not in state:
+            return
+        if (state.get("container") != self.container or state.get("group") != self.group
+                or state.get("source_firmware", self.old) != self.old
+                or (not state.get("stage_only")
+                    and self.get_default_volume() not in (state.get("fallback"), state.get("original_default")))
+                or self.read_policy() != (False, state["policy_digest"])):
+            raise Stop("Cannot confirm the original startup policy and selection. Do not restart.")
+
+    def verify_rollback(self, state):
+        if "policy_digest" not in state:
+            return
+        # rollback also returns success when its journal is missing. Read the
+        # resulting firmware and both policy bindings before changing the default.
+        self.check_restored_policy(state)
+        result = subprocess.run([self.tool, "inspect", *self.args()], capture_output=True, text=True)
+        report = result.stdout
+        lines = report.splitlines()
+        states = [line for line in lines if line.startswith("state:")]
+        enrolled = [line for line in lines if line.startswith("  enrolled Stage 1:")]
+        if (result.returncode or f"volume group {self.group}" not in lines
+                or len(states) != 1 or not re.fullmatch(r"state: (installed|armed: .+)", states[0])
+                or len(enrolled) != 1 or not enrolled[0].startswith("  enrolled Stage 1: kernelcache.custom.")
+                or not enrolled[0].endswith(", bound to its manifest: yes")
+                or not re.search(rf"^  version: +{re.escape(self.old)} \([^)]+\)$", report, re.MULTILINE)
+                or not re.search(r"^  boot/active: +[0-9A-F]+ \(same as Preboot\)$", report, re.MULTILINE)
+                or not restored_policy_pairs(report)
+                or not re.search(r"^journal .+: no update in progress$", report, re.MULTILINE)):
+            raise Stop("Cannot verify the original firmware after rollback. Keep the backups and do not restart.")
+
+    def finish_rollback(self, state):
+        # The last startup selection write can fail or lose its reply.
+        # Record verified completion first so retry cannot undo a later update.
+        self.verify_rollback(state)
+        if "policy_digest" in state and not state.get("rollback_verified"):
+            state["rollback_verified"] = True
+            self.save_state(state)
+        original = state.get("original_default")
+        if state.get("switched_default") and original:
+            # Also cover recovery records written before the marker existed.
+            self.reserve_startup_restore(state)
+            current = self.get_default_volume() if state.get("rollback_verified") else None
+            if current is not None and current not in (state.get("fallback"), original):
+                raise Stop("The startup selection changed. Keep the recovery record and do not restart.")
+            if current != original:
+                try:
+                    self.set_default_volume(original)
+                except Stop as restore_err:
+                    raise Stop(
+                        f'The old firmware is back. The installer could not restore default startup volume '
+                        f'to "{original}" ({restore_err}). See the recovery state kept '
+                        f'in {self.state_path()}. Run `{self.cancel_command()}` to finish restoring.'
+                    ) from restore_err
+            # Keep the record available for retry until the marker is durably gone.
+            if self.check_restore_marker(resume=True):
+                try:
+                    os.unlink(self.restore_marker())
+                    self.sync_directory(JOURNAL_DIR)
+                except OSError as e:
+                    raise Stop("Cannot clear pending startup restoration. Keep the recovery record.") from e
+        self.remove_state()
+
     def _rollback_staging(self):
         if self.run("rollback", "--commit"):
             raise Stop("the old firmware could not be put back: do not restart; "
@@ -915,27 +1574,59 @@ class Upgrade:
     def upgrade(self):
         self.check()
         self.confirm()
+        self.check_upgrade_record()
+        self.require_default(self.default)
+        check_external_power(growing=bool(self.grow_plan))
         self.backup()
+        self.check_upgrade_record()
+        self.require_default(self.default)
+        check_external_power(growing=bool(self.grow_plan))
         if self.grow_plan:
             self.grow_stub()
-        if "state: armed" in self.state and self.run("disarm", "--commit"):
-            raise Stop("the startup volume could not be prepared")
-        if self.firmware("--stage", "--commit"):
-            print("\nStaging failed; putting the old firmware back.")
-            self._rollback_staging()
-            raise Stop("the upgrade was not made; the old firmware is back")
-        if self.stage_only:
-            print(STAGE_ONLY_STEPS.format(target=TARGET))
-            return 0
+            self.check_upgrade_record()
+            self.require_default(self.default)
+            check_external_power(growing=True)
+        self.require_no_recovery_record()
+        # Disarm and staging can each stop after writing the stub. Record
+        # the source first so a retry cannot treat that as a legacy upgrade.
+        if self.read_journal(allow_missing=True) is not None:
+            raise Stop("A firmware journal appeared before staging. Keep the backups and check the pending update.")
         state = {
             "container": self.container,
             "name": self.name,
+            "group": self.group,
+            "source_firmware": self.old,
+            "policy_digest": self.policy_digest,
+            "stage_only": self.stage_only,
             "original_default": self.default,
             "fallback": self.fallback,
             "switched_default": False,
             "retired_policy": False,
         }
         self.save_state(state)
+        self.require_default(self.default, staged=True)
+        if "state: armed" in self.state and self.run("disarm", "--commit"):
+            raise Stop("The startup volume could not be prepared. Keep the backups and do not restart. "
+                       f"Check recovery with `{self.cancel_command()}`.")
+        failed = self.firmware("--stage", "--commit")
+        journal = self.read_journal(allow_missing=bool(failed))
+        if journal is not None:
+            state["journal_digest"] = hashlib.sha256(journal).hexdigest()
+            self.save_state(state)
+        if failed:
+            print("\nStaging failed. Checking the original firmware and startup policy.")
+            self.check_restored_policy(state)
+            if self.rollback_needed(state):
+                self._rollback_staging()
+            self.finish_rollback(state)
+            if self.grow_plan:
+                raise Stop("The old firmware is back. The larger container and new partition "
+                           "layout remain in place. Keep the backups.")
+            raise Stop("the upgrade was not made; the old firmware is back")
+        if self.stage_only:
+            print(STAGE_ONLY_STEPS.format(target=TARGET, cancel=self.cancel_command()))
+            return 0
+        self.require_default(self.default, staged=True)
         try:
             if self.switch_default:
                 print(f'Setting temporary default startup volume to "{self.fallback}" ...')
@@ -943,53 +1634,63 @@ class Upgrade:
                 # read-back still knows the startup default may need restoring.
                 state["switched_default"] = True
                 self.save_state(state)
+                self.require_default(self.default, staged=True)
                 self.set_default_volume(self.fallback)
-            if self.run("policy-retire", "--from-this-stub", "--commit"):
+            # Do not claim a retirement already performed by another process.
+            state["policy_action"] = "check"
+            self.save_state(state)
+            self.reconcile_policy(state)
+            state["policy_action"] = "retire"
+            self.save_state(state)
+            self.require_default(self.fallback, staged=True)
+            if (self.run("policy-retire", "--from-this-stub", "--commit")
+                    or not self.reconcile_policy(state)):
                 raise Stop("could not prepare the startup policy for Recovery")
+            state["policy_action"] = "retired"
             state["retired_policy"] = True
             self.save_state(state)
+        except StartupChanged:
+            # Before the first policy check the switch is only an intent.
+            # Cancellation must not undo another user's choice of fallback.
+            if "policy_action" not in state:
+                state["switched_default"] = False
+                self.save_state(state)
+            raise
         except Stop as e:
-            print(f"\nPrepare step failed ({e}); putting everything back.")
+            print(f"\nPreparation failed ({e}). Checking whether rollback is safe.")
+            if state.get("policy_action"):
+                self.restore_policy(state)
             # Roll back firmware first so a rollback failure keeps the fallback
             # default selected rather than pointing back at an un-restored stub.
-            self._rollback_staging()
-            if state["switched_default"] and state["original_default"]:
-                try:
-                    self.set_default_volume(state["original_default"])
-                    state["switched_default"] = False
-                    self.save_state(state)
-                except Stop as restore_err:
-                    raise Stop(
-                        f'the old firmware is back, but could not restore default startup volume '
-                        f'to "{state["original_default"]}" ({restore_err}); recovery state kept '
-                        f'in {self.state_path()}. Run `sudo aurora-upgrade --cancel` to finish restoring.'
-                    )
-            self.remove_state()
+            if self.rollback_needed(state):
+                self._rollback_staging()
+            self.finish_rollback(state)
             if self.switch_default:
                 raise Stop("the upgrade was not made; the old firmware and startup volume are back")
             raise Stop("the upgrade was not made; the old firmware is back")
-        print(RECOVERY_STEPS.format(name=self.name, target=TARGET))
+        self.require_default(self.fallback, staged=True)
+        print(RECOVERY_STEPS.format(name=self.name, target=TARGET, cancel=self.cancel_command()))
         return 0
 
     def cancel(self):
+        self.check_upgrade_record()
         state = self.load_state()
-        if state.get("retired_policy"):
-            if self.run("policy-restore", "--commit"):
-                raise Stop("could not restore the old startup policy; do not restart; "
-                           f"the backups are in {self.backups}")
-            state["retired_policy"] = False
-            self.save_state(state)
-        rc = self.run("rollback", "--commit")
-        if rc != 0:
+        if self.check_restore_marker(resume=True) and not state["switched_default"]:
+            raise Stop("Inconsistent startup restoration record. Keep the backups and do not restart.")
+        if state.get("rollback_verified"):
+            if "policy_digest" not in state or "policy_action" in state or state.get("retired_policy"):
+                raise Stop("Inconsistent recovery record. Keep the backups and do not restart.")
+            self.finish_rollback(state)
+            return 0
+        if "policy_action" not in state and not state.get("retired_policy"):
+            self.check_restored_policy(state)
+        self.restore_policy(state)
+        if self.rollback_needed(state) and self.run("rollback", "--commit"):
             raise Stop(
                 "could not put the old firmware back; keeping the current default startup volume "
                 f"selected; recovery state kept in {self.state_path()} and backups are in {self.backups}"
             )
-        if state.get("switched_default") and state.get("original_default"):
-            self.set_default_volume(state["original_default"])
-            state["switched_default"] = False
-            self.save_state(state)
-        self.remove_state()
+        self.finish_rollback(state)
         return 0
 
     def discover_owners(self, require_local_policy=False):
@@ -1055,11 +1756,14 @@ class Upgrade:
     def dry_run(self):
         self.check()
         if self.grow_plan:
-            print("Note             staging dry-run skipped until the stub container is grown (--grow-stub)")
+            print("Partial check    skipped the restore image and its paired Recovery image. "
+                  "The installer checks them after growing the stub. "
+                  "If staging fails, the larger container and new partition layout stay in place.")
             return 0
         if "state: armed" in self.state:
-            print("Note             startup volume is armed for Finish Installation "
-                  "(will be disarmed automatically before staging)")
+            print("Partial check    skipped the restore image and its paired Recovery image. "
+                  "The startup volume is armed for Finish Installation and will be "
+                  "disarmed automatically before staging.")
             return 0
         return self.firmware("--dry-run")
 
@@ -1071,7 +1775,7 @@ def main(argv=None):
     p.add_argument("--apfuse", default="apfuse")
     p.add_argument("--ipsw", default=IPSW)
     p.add_argument("--basesystem", help="a decrypted BaseSystem image")
-    p.add_argument("--backup-dir", default="/var/lib/aurora-upgrade")
+    p.add_argument("--backup-dir", default=BACKUP_DIR)
     p.add_argument("--fallback", help="temporary default startup volume during Recovery (single-stub Macs)")
     p.add_argument("--grow-stub", action="store_true",
                    help="if the stub container lacks free space for staging, grow (or relocate+grow) it in place "
@@ -1098,14 +1802,15 @@ def main(argv=None):
         raise Stop("run it as root")
     if a.grow_target_mb < 4096:
         raise Stop("--grow-target-mb must be at least 4096 MB")
-    u = Upgrade(a)
-    if a.owners:
-        return u.show_owners()
-    if a.check:
-        return u.dry_run()
-    if a.cancel:
-        return u.cancel()
-    result = u.upgrade()
+    if a.owners or a.check:
+        u = Upgrade(a)
+        return u.show_owners() if a.owners else u.dry_run()
+    with writer_lock() as fd:
+        u = Upgrade(a)
+        u.writer_fds = (fd,)
+        if a.cancel:
+            return u.cancel()
+        result = u.upgrade()
     if result == 0 and not a.stage_only:
         print("After returning to Linux, check the boot source with this command")
         print(f"  aurora-upgrade --booted-from {u.group}")

@@ -597,8 +597,12 @@ struct AuroraAppleInstallerApp: App {
       }
       if InstallerBuildProfile.current.showsReleaseChannels {
         CommandMenu(PlainLanguage.channelMenuTitle) {
+          if let lockReason = channelMenuLockReason {
+            Text(lockReason)
+            Divider()
+          }
           // One toggle per channel rather than an inline picker, so a channel
-          // with nothing for this Mac can be shown but not chosen.
+          // with nothing for this Mac can be shown with why it is unavailable.
           ForEach(
             DeveloperMode.menuChannels(isOn: developerMode, inUse: shownChannel), id: \.self
           ) { option in
@@ -611,9 +615,7 @@ struct AuroraAppleInstallerApp: App {
               !PlainLanguage.channelMenuItemEnabled(
                 option, selected: shownChannel, availability: availability))
           }
-          .disabled(
-            removalNeedsReview || showsRemoval || liveSession?.canChangeChannel != true
-              || isSimulation || channel == nil)
+          .disabled(channelMenuLockReason != nil)
           Divider()
           Button(PlainLanguage.channelMenuCheckAgain) {
             guard let session = liveSession else { return }
@@ -632,9 +634,7 @@ struct AuroraAppleInstallerApp: App {
               if let decided { channel = decided }
             }
           }
-          .disabled(
-            removalNeedsReview || showsRemoval || liveSession?.canChangeChannel != true
-              || isSimulation || channel == nil)
+          .disabled(channelMenuLockReason != nil)
         }
       }
     }
@@ -669,6 +669,23 @@ struct AuroraAppleInstallerApp: App {
   /// for Reset and Update Boot Loader, otherwise the selected profile's.
   private var shownChannel: ReleaseChannel? {
     liveSession?.existingInstallationChannel ?? channel
+  }
+
+  /// Plain-English explanation whenever the Release channel menu is locked,
+  /// or `nil` when channels can be chosen.
+  private var channelMenuLockReason: String? {
+    PlainLanguage.channelMenuLockReason(
+      choosingSystem: choosingSystem,
+      removalNeedsReview: removalNeedsReview,
+      showsRemoval: showsRemoval,
+      isSimulation: isSimulation,
+      channelResolved: channel != nil,
+      sessionCanChangeChannel: liveSession?.canChangeChannel,
+      installationStarted: liveSession?.hasExecutionStarted == true
+        || liveSession?.isExecuting == true,
+      recoveryActive: liveSession?.recoveryAccount != nil,
+      editingOrPromptActive: liveSession?.isEditingSize == true
+        || liveSession?.credentialSheet.context != nil)
   }
 
   /// Developer mode can be turned on or off while the user is choosing a

@@ -263,7 +263,7 @@ public struct VerifiedArtifactStager: Sendable {
     return total > alreadyOnDisk ? total - alreadyOnDisk : 0
   }
 
-  private static let chunkBytes = 1_048_576
+  private static let chunkBytes = 4 << 20
 
   private let downloader: any ArtifactDownloading
   private let promoter: AtomicArtifactFilePromoter
@@ -680,7 +680,8 @@ public struct VerifiedArtifactStager: Sendable {
   }
 
   private final class PartAssembler {
-    private let writer: FileHandle
+    private var outFD: Int32
+    private let scratch: UnsafeMutableRawPointer
     private var hasher = SHA256()
     private var size: UInt64 = 0
 
@@ -689,28 +690,58 @@ public struct VerifiedArtifactStager: Sendable {
         FileManager.default.createFile(
           atPath: pending.path, contents: nil, attributes: [.posixPermissions: 0o600])
       else { throw ArtifactStageError.unsafeStagedFile(pending.lastPathComponent) }
-      writer = try FileHandle(forWritingTo: pending)
+      let fd = open(pending.path, O_WRONLY | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0o600)
+      guard fd >= 0 else {
+        throw ArtifactStageError.unsafeStagedFile(pending.lastPathComponent)
+      }
+      outFD = fd
+      scratch = UnsafeMutableRawPointer.allocate(
+        byteCount: VerifiedArtifactStager.chunkBytes, alignment: 4096)
     }
 
-    deinit { try? writer.close() }
+    deinit {
+      if outFD >= 0 { close(outFD) }
+      scratch.deallocate()
+    }
 
     func append(_ part: URL) throws {
-      let reader = try FileHandle(forReadingFrom: part)
-      defer { try? reader.close() }
-      while let chunk = try reader.read(upToCount: VerifiedArtifactStager.chunkBytes),
-        !chunk.isEmpty
-      {
+      let inFD = open(part.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+      guard inFD >= 0 else {
+        throw ArtifactStageError.unsafeStagedFile(part.lastPathComponent)
+      }
+      defer { close(inFD) }
+      while true {
         try Task.checkCancellation()
-        try writer.write(contentsOf: chunk)
-        hasher.update(data: chunk)
-        let total = size.addingReportingOverflow(UInt64(chunk.count))
+        let readCount = read(inFD, scratch, VerifiedArtifactStager.chunkBytes)
+        if readCount < 0 && errno == EINTR { continue }
+        guard readCount >= 0 else {
+          throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        if readCount == 0 { break }
+        hasher.update(bufferPointer: UnsafeRawBufferPointer(start: scratch, count: readCount))
+        var written = 0
+        while written < readCount {
+          let count = write(outFD, scratch.advanced(by: written), readCount - written)
+          if count < 0 && errno == EINTR { continue }
+          guard count > 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+          }
+          written += count
+        }
+        let total = size.addingReportingOverflow(UInt64(readCount))
         guard !total.overflow else { throw ArtifactStageError.invalidExpectedSize }
         size = total.partialValue
       }
     }
 
     func finish(expectedDigest: String, expectedSizeBytes: UInt64) throws {
-      try writer.close()
+      if outFD >= 0 {
+        let fd = outFD
+        outFD = -1
+        if close(fd) != 0 {
+          throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+      }
       guard size == expectedSizeBytes else {
         throw ArtifactStageError.sizeMismatch(expected: expectedSizeBytes, actual: size)
       }
@@ -900,20 +931,29 @@ public struct VerifiedArtifactStager: Sendable {
   private func digestAndSize(
     of fileURL: URL
   ) throws -> (digest: String, size: UInt64) {
-    let handle = try FileHandle(forReadingFrom: fileURL)
-    defer { try? handle.close() }
+    let fd = open(fileURL.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    guard fd >= 0 else {
+      throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ENOENT)
+    }
+    defer { close(fd) }
+    let scratch = UnsafeMutableRawPointer.allocate(byteCount: Self.chunkBytes, alignment: 4096)
+    defer { scratch.deallocate() }
     var hasher = SHA256()
     var size: UInt64 = 0
 
-    while let chunk = try handle.read(upToCount: Self.chunkBytes),
-      !chunk.isEmpty
-    {
-      let addition = UInt64(chunk.count)
+    while true {
+      let count = read(fd, scratch, Self.chunkBytes)
+      if count < 0 && errno == EINTR { continue }
+      guard count >= 0 else {
+        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+      }
+      if count == 0 { break }
+      let addition = UInt64(count)
       guard !size.addingReportingOverflow(addition).overflow else {
         throw ArtifactStageError.invalidExpectedSize
       }
       size += addition
-      hasher.update(data: chunk)
+      hasher.update(bufferPointer: UnsafeRawBufferPointer(start: scratch, count: count))
     }
 
     let digest = SHA256Digest.prefixedHex(hasher.finalize())
@@ -1012,11 +1052,70 @@ extension ArtifactDownloading {
 final class ProgressReportingArtifactDownloader: NSObject, ArtifactDownloading,
   URLSessionDownloadDelegate, @unchecked Sendable
 {
+  private final class SharedDownloadRouter: NSObject, URLSessionDownloadDelegate,
+    @unchecked Sendable
+  {
+    private let lock = NSLock()
+    private var owners = [ObjectIdentifier: ProgressReportingArtifactDownloader]()
+
+    func register(_ owner: ProgressReportingArtifactDownloader, for key: ObjectIdentifier) {
+      lock.withLock { owners[key] = owner }
+    }
+
+    private func owner(for key: ObjectIdentifier) -> ProgressReportingArtifactDownloader? {
+      lock.withLock { owners[key] }
+    }
+
+    private func takeOwner(for key: ObjectIdentifier) -> ProgressReportingArtifactDownloader? {
+      lock.withLock { owners.removeValue(forKey: key) }
+    }
+
+    func urlSession(
+      _ session: URLSession,
+      downloadTask: URLSessionDownloadTask,
+      didWriteData bytesWritten: Int64,
+      totalBytesWritten: Int64,
+      totalBytesExpectedToWrite: Int64
+    ) {
+      owner(for: ObjectIdentifier(downloadTask))?.urlSession(
+        session, downloadTask: downloadTask, didWriteData: bytesWritten,
+        totalBytesWritten: totalBytesWritten,
+        totalBytesExpectedToWrite: totalBytesExpectedToWrite)
+    }
+
+    func urlSession(
+      _ session: URLSession,
+      downloadTask: URLSessionDownloadTask,
+      didFinishDownloadingTo location: URL
+    ) {
+      owner(for: ObjectIdentifier(downloadTask))?.urlSession(
+        session, downloadTask: downloadTask, didFinishDownloadingTo: location)
+    }
+
+    func urlSession(
+      _ session: URLSession,
+      task: URLSessionTask,
+      didCompleteWithError error: (any Error)?
+    ) {
+      takeOwner(for: ObjectIdentifier(task))?.urlSession(
+        session, task: task, didCompleteWithError: error)
+    }
+  }
+
   private static let reportIntervalSeconds: TimeInterval = 0.25
   private static let reportByteInterval: UInt64 = 16 * 1_048_576
-  private let configuration: URLSessionConfiguration
+  private static let sharedRouter = SharedDownloadRouter()
+  private static let sharedSession: URLSession = {
+    let config = URLSessionConfiguration.ephemeral
+    config.httpCookieStorage = nil
+    config.urlCache = nil
+    config.httpMaximumConnectionsPerHost = 8
+    config.timeoutIntervalForResource = 3600
+    return URLSession(configuration: config, delegate: sharedRouter, delegateQueue: nil)
+  }()
+  private let configuration: URLSessionConfiguration?
 
-  init(configuration: URLSessionConfiguration = .ephemeral) {
+  init(configuration: URLSessionConfiguration? = nil) {
     self.configuration = configuration
     super.init()
   }
@@ -1104,17 +1203,29 @@ final class ProgressReportingArtifactDownloader: NSObject, ArtifactDownloading,
     onBytes: ArtifactByteProgressHandler?
   ) async throws -> URL {
     try Task.checkCancellation()
-    let session = URLSession(
-      configuration: configuration,
-      delegate: self,
-      delegateQueue: nil
-    )
-    defer { session.finishTasksAndInvalidate() }
+    let ephemeralSession: URLSession?
+    let session: URLSession
+    if let configuration {
+      let custom = URLSession(
+        configuration: configuration,
+        delegate: self,
+        delegateQueue: nil
+      )
+      ephemeralSession = custom
+      session = custom
+    } else {
+      ephemeralSession = nil
+      session = Self.sharedSession
+    }
+    defer { ephemeralSession?.finishTasksAndInvalidate() }
 
     let task =
       saved.map { session.downloadTask(withResumeData: $0) }
       ?? session.downloadTask(with: sourceURL)
     let key = ObjectIdentifier(task)
+    if ephemeralSession == nil {
+      Self.sharedRouter.register(self, for: key)
+    }
 
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in

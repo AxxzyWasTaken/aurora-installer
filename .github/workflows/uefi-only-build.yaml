@@ -62,14 +62,14 @@ jobs:
           path: aura-stage2
         name: Checkout Aura ESP Stage 2
 
-      # Aurora U-Boot 2026.07-g3d9a80e89687 with Apple MTP keyboard handoff.
+      # Aurora U-Boot 2026.07-g1a09488a581d with Apple MTP keyboard handoff.
       # It loads the kernel into the CTXR window on M4 and later, a zboot kernel
       # included (it decompresses the inner Image into the window).
       - uses: actions/checkout@v5
         with:
           repository: aurora-silicon/u-boot
           persist-credentials: false
-          ref: 3d9a80e8968776b1c5367b500457399ac1389c03
+          ref: 1a09488a581da791e2acb853dc8934cf9394049d
           path: u-boot
         name: Checkout u-boot
 

@@ -583,11 +583,12 @@ class DistributionPayloadTests(unittest.TestCase):
             'aurora_stage1']['qualified_machines']
         caution = supported_models.stage1_caution()
         t6050 = {'apple,' + board for board in payload.T6050_STAGE2_REQUIRED}
-        self.assertEqual(set(caution), t6050 | {'apple,j575d', 'apple,j614s', 'apple,j604', 'apple,j623',
-                                        'apple,j624', 'apple,j715', 'apple,j773g', 'apple,j614c',
-                                        'apple,j616c', 'apple,j773s', 'apple,j575c', 'apple,j516s', 'apple,j813',
-                                        'apple,j873g', 'apple,j704', 'apple,j815', 'apple,j804', 'apple,j833ct',
-                                        'apple,j415', 'apple,j493', 'apple,j514c', 'apple,j516c'})
+        firmware = json.loads((SCRIPT.parent / 'firmware-qualification.json').read_text())
+        experimental = firmware['pins']['26B123']['experimental_boards']
+        self.assertEqual(set(caution), t6050 | {'apple,' + b for b in experimental}
+                         | {'apple,j804', 'apple,j833ct', 'apple,j813'})
+        for board, versions in qualified.items():
+            self.assertIn('27.2', versions, board)
         for identifier in list(caution) + ['apple,j314s', 'apple,j316s', 'apple,j314c', 'apple,j316c',
                                            'apple,j375c', 'apple,j375d']:
             self.assertIn(identifier.removeprefix('apple,') + 'ap', qualified)
@@ -609,6 +610,9 @@ class DistributionPayloadTests(unittest.TestCase):
         self.assertIn('27.2', qualified['j514sap'])
         self.assertIn('27.2', qualified['j514cap'])
         self.assertIn('27.2', qualified['j516cap'])
+        # The 15-inch M3 and 13-inch M4 MacBook Airs require the pinned 27.2 (26B123) stub.
+        self.assertIn('27.2', qualified['j615ap'])
+        self.assertIn('27.2', qualified['j713ap'])
         self.assertIn('27.2', qualified['j516sap'])
         self.assertIn('27.2', qualified['j616cap'])
         self.assertIn('27.2', qualified['j616sap'])

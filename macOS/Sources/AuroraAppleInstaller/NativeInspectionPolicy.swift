@@ -191,6 +191,8 @@
       /// Fresh-install default floor, when higher than the hardware minimum.
       let defaultMinimum: String?
       let expert: Bool
+      /// A qualified default may have a higher floor than an explicit override.
+      let requiredDefaultBuild: String?
     }
     struct Firmware: Decodable, Sendable {
       let version: String
@@ -267,6 +269,10 @@
         let recovery = hardware.recoveryVersion
       else { return fallbackLarge ? large : small }
       let target = try metadata.target()
+      // Size what this Mac can boot today, as Reset and Update Boot Loader
+      // revalidate (chooseForPreservedInstall). A fresh install below a
+      // board's required default build is refused with the macOS update
+      // prompt before this size is used.
       do {
         var selected: Firmware?
         for entry in firmware {

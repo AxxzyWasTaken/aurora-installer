@@ -57,6 +57,7 @@
         [
           StubOverrideChoice(version: "26.6", build: "25G72"),
           StubOverrideChoice(version: "26.6.2", build: "25G83"),
+          StubOverrideChoice(version: "27.2", build: "26B123"),
         ])
       // Every candidate of every Mac the policy knows is one of its entries.
       let known = Set(policy.firmware.map(\.stubChoice))
@@ -73,11 +74,14 @@
     }
 
     func testNoOverrideKeepsTheDefault() throws {
-      let standard = try choose(neo, override: nil)
-      XCTAssertEqual(standard.version, "26.6.2")
-      XCTAssertEqual(standard.stubChoice, StubOverrideChoice(version: "26.6.2", build: "25G83"))
+      let current = NativeInspectionHardware(
+        chipID: 0x8140, bootVersion: "mBoot-20457.41.3", macOSVersion: "27.2.1",
+        recoveryVersion: "26.2.131.0.0,0")
+      let standard = try choose(current, override: nil)
+      XCTAssertEqual(standard.version, "27.2")
+      XCTAssertEqual(standard.stubChoice, StubOverrideChoice(version: "27.2", build: "26B123"))
       // Naming the default is the default.
-      XCTAssertEqual(try choose(neo, override: standard.stubChoice), standard)
+      XCTAssertEqual(try choose(current, override: standard.stubChoice), standard)
     }
 
     func testTheOverridePicksTheNamedEntryAndKeepsItsChecks() throws {
@@ -94,24 +98,13 @@
       XCTAssertEqual(short.cautions.count, 1)
       XCTAssertTrue(short.cautions[0].contains("may not start"))
       // Without an override the floors still choose for the owner.
-      XCTAssertEqual(try choose(oldNeo, override: nil).version, "26.6")
+      XCTAssertThrowsError(try choose(oldNeo, override: nil))
     }
 
-    func testTheOverrideBypassesTheBoardListButNotTheFloors() throws {
-      // 26B123 doesn't list the J700, but an override may still name it. Its
-      // floors become a caution on this Neo, not a refusal.
+    func testTheOverrideWarnsBelowTheDefaultFloors() throws {
       let early = try choose(neo, override: StubOverrideChoice(version: "27.2", build: "26B123"))
       XCTAssertEqual(early.pin?.build, "26B123")
       XCTAssertEqual(early.cautions.count, 1)
-      let current = NativeInspectionHardware(
-        chipID: 0x8140, bootVersion: "mBoot-20457.41.3", macOSVersion: "27.2.1",
-        recoveryVersion: "26.2.131.0.0,0")
-      let picked = try choose(
-        current, override: StubOverrideChoice(version: "27.2", build: "26B123"))
-      XCTAssertEqual(picked.stubChoice, StubOverrideChoice(version: "27.2", build: "26B123"))
-      XCTAssertEqual(picked.pin?.build, "26B123")
-      // Without an override the same Mac keeps its qualified default.
-      XCTAssertNotEqual(try choose(current, override: nil).pin?.build, "26B123")
       // The release's firmware list doesn't hold an override back either.
       XCTAssertEqual(
         try choose(
@@ -215,6 +208,28 @@
         XCTAssertEqual(requested, "macOS 13.5 (22G74)")
         XCTAssertEqual(listed, known)
       }
+    }
+
+    /// A board the pinned 27.2 entry names is stopped below 27.2 by default,
+    /// but an expert override to one of its older entries is the owner's
+    /// explicit choice and selects that entry.
+    func testAnOverrideIsNotStoppedByThePinnedBoardRule() throws {
+      let policy = try NativeInspectionPolicy.sealed()
+      let j615 = NativeInspectionHardware(
+        chipID: 0x8122, bootVersion: "mBoot-18000.161.10", macOSVersion: "26.6.2",
+        recoveryVersion: "25.7.83.0.0,0")
+      func choose(_ override: StubOverrideChoice?) throws -> NativeFirmwareSelection {
+        try NativeFirmwareSelection.choose(
+          deviceIdentifier: "apple,j615",
+          facts: .init(deviceIdentifier: "apple,j615", hardware: j615),
+          metadata: metadata(supported: nil), policy: policy, stubOverride: override)
+      }
+      XCTAssertThrowsError(try choose(nil)) {
+        XCTAssertEqual(
+          $0 as? NativeFirmwareSelectionError, .macOSUpdateRequired(version: "27.2"))
+      }
+      let older = try XCTUnwrap(policy.firmware.first { $0.version == "14.8.3" }).stubChoice
+      XCTAssertEqual(try choose(older).version, "14.8.3")
     }
 
     func testResolveTakesAVersionOrABuildAndRefusesTheRest() throws {
@@ -350,15 +365,15 @@
         [(board: String, chip: UInt64, launch: String, below: String, defaultVer: String)] =
           [
             ("j413", 0x8112, "12.4", "12.3.1", "27.2"),
-            ("j433", 0x8122, "13.7.8", "13.5", "14.8.3"),
+            ("j433", 0x8122, "13.7.8", "13.5", "27.2"),
             ("j473", 0x8112, "13.2", "13.1", "27.2"),
-            ("j504", 0x8122, "13.7.8", "13.5", "14.8.3"),
+            ("j504", 0x8122, "13.7.8", "13.5", "27.2"),
             ("j516s", 0x6030, "14.1", "13.7.8", "27.2"),
-            ("j613", 0x8122, "14.4", "14.3.1", "26.6.2"),
+            ("j613", 0x8122, "14.4", "14.3.1", "27.2"),
             ("j616s", 0x6040, "15.1", "14.8.3", "27.2"),
-            ("j713", 0x8132, "15.3.2", "15.3.1", "26.6.2"),
+            ("j713", 0x8132, "15.3.2", "15.3.1", "27.2"),
             ("j704", 0x8142, "26.0.1", "15.7.9", "27.2"),
-            ("j700", 0x8140, "26.3.1", "26.3", "26.6.2"),
+            ("j700", 0x8140, "26.3.1", "26.3", "27.2"),
             ("j714s", 0x6050, "26.3.1", "26.3", "27.2"),
             ("j873g", 0x8152, "27.0", "26.6.2", "27.2"),
             ("k114s", 0x6050, "27.2", "27.1", "27.2"),

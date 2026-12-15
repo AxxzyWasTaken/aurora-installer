@@ -149,7 +149,8 @@
           }
         } catch {}
       }
-      XCTAssertEqual(named, 24)
+      // The three older J314s hosts now also require a named update.
+      XCTAssertEqual(named, 27)
     }
 
     func testAMacOnOlderFirmwareIsToldWhichMacOSToInstall() throws {
@@ -185,7 +186,8 @@
       assertUpdate(
         .macOSUpdateRequired(version: "26.6.2"),
         try choose("apple,j700", neo, supported: ["26.6.2"]))
-      XCTAssertEqual(try choose("apple,j700", neo, supported: nil).version, "26.6")
+      assertUpdate(
+        .macOSUpdateRequired(version: "27.2"), try choose("apple,j700", neo, supported: nil))
       let updatedNeo = NativeInspectionHardware(
         chipID: 0x8140, bootVersion: "mBoot-18000.161.10", macOSVersion: "26.6.2",
         recoveryVersion: "25.7.83.0.0,0")
@@ -321,8 +323,8 @@
         }
       }
       // Other models must not receive the OLED-only restore image.
-      XCTAssertNotEqual(
-        try choose("apple,j614s", chip: 0x6040, boot: "mBoot-99999.1.1").version, "27.2")
+      XCTAssertEqual(
+        try choose("apple,j614s", chip: 0x6040, boot: "mBoot-99999.1.1").pin?.build, "26B123")
       XCTAssertThrowsError(try choose("apple,j999", chip: 0x6050, boot: "mBoot-99999.1.1"))
     }
 
@@ -549,13 +551,17 @@
       XCTAssertEqual(try Data(contentsOf: payload), machOArchive)
     }
 
+    func testProductionPreflightAppliesTheAirFloorOnlyToFreshInstall() async throws {
+      try await checkPreservedPreflight("apple,j615", chipID: 0x8122)
+    }
+
     func testProductionPreflightAppliesTheT6031FloorOnlyToFreshInstall() async throws {
       for identifier in ["apple,j514c", "apple,j516c"] {
-        try await checkT6031Preflight(identifier)
+        try await checkPreservedPreflight(identifier, chipID: 0x6031)
       }
     }
 
-    private func checkT6031Preflight(_ identifier: String) async throws {
+    private func checkPreservedPreflight(_ identifier: String, chipID: UInt64) async throws {
       let fixture = try fixture()
       let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
         UUID().uuidString)
@@ -577,7 +583,7 @@
       let facts = NativeFirmwareSelection.Facts(
         deviceIdentifier: identifier,
         hardware: .init(
-          chipID: 0x6031, bootVersion: "mBoot-18000.161.10", macOSVersion: "26.6.2",
+          chipID: chipID, bootVersion: "mBoot-18000.161.10", macOSVersion: "26.6.2",
           recoveryVersion: "25.7.83.0.0,0"))
       func package(_ intent: ImportedInstallationIntent) -> ImportedEngineHandoffPackage {
         .init(

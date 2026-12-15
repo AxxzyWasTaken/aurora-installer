@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: MIT
 """Host unit tests for tools/upgrade/aurora-upgrade."""
+import fcntl
 import importlib.machinery
 import importlib.util
 import io
+import itertools
 import json
 import os
 import plistlib
+import re
+import shlex
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -28,6 +32,7 @@ UG = load_upgrade_module()
 
 VGID = "49CCA624-02AB-43EA-97CA-88353FCAAE43"
 CONTAINER = "6A1FCE95-1875-4466-9400-8186A8D0075E"
+ENROLLED = '  enrolled Stage 1: kernelcache.custom.0123456789ABCDEF…, 65536 bytes, "test", bound to its manifest: yes'
 MAC_GROUP = "00000000-0000-4000-8000-000000000001"
 OTHER_GROUP = "00000000-0000-4000-8000-000000000002"
 
@@ -73,6 +78,14 @@ def sample_inspect(
     ])
 
 
+def policy_tree(group=VGID, *, retired=False, content="a"):
+    root = f"/{group}/LocalPolicy" + (".before-upgrade" if retired else "")
+    rows = [f"{root}\td\t0755\t0\t0\t3\t0\t1\t1\t1\t0\t-\n"]
+    for part in (".img4", ".recovery.img4", ".fuos.im4m"):
+        rows.append(f"{root}/{'1' * 96}{part}\tf\t0644\t0\t0\t1\t64\t1\t1\t1\t1\t{content * 64}\n")
+    return "".join(rows)
+
+
 class FakeEnv:
     def __init__(
         self,
@@ -86,8 +99,12 @@ class FakeEnv:
         stub_rcs=None,
     ):
         self.tmp = Path(tmp)
+        self.supplies = self.tmp / "power_supply"
+        self.supplies.mkdir(exist_ok=True)
         self.chosen = self.tmp / "chosen"
         self.chosen.mkdir()
+        self.chassis = self.tmp / "chassis-type"
+        self.chassis.write_bytes(b"desktop\0")
         (self.chosen / "apfs-preboot-uuid").write_bytes(VGID.encode() + b"\0")
         (self.chosen / "aurora,os-fw-version").write_bytes(os_fw.encode() + b"\0")
         (self.chosen / "aurora,system-fw-version").write_bytes(sys_fw.encode() + b"\0")
@@ -103,9 +120,34 @@ class FakeEnv:
         self.stub_calls = []
         self.bless_calls = []
         self.events = []
+        self.staged_journal = b"staged"
+        self.rolled_back = False
+        self.rollback_report = "\n".join([
+            f"volume group {VGID}",
+            "state: installed",
+            ENROLLED,
+            f"  version:         {os_fw} (25G83)",
+            "Recovery:",
+            "  boot/active:     0123456789ABCDEF (same as Preboot)",
+            "LocalPolicy (test, read only):",
+            "  boot policy 1111111111111111…",
+            "    nsih is Preboot's boot/active: yes",
+            "    nsih is the Restore bundle's ticket: yes",
+            "    coih is SHA-384 of the fuOS manifest: yes",
+            "    coih names the enrolled object: yes",
+            "    the enrolled object carries that manifest: yes",
+            "  recovery policy 1111111111111111…",
+            "    nsih is Preboot's boot/active: yes",
+            "    nsih is the Restore bundle's ticket: yes",
+            "journal /var/lib/aurora-stub/test.journal: no update in progress",
+        ])
+        self.journal = self.tmp / f"{CONTAINER}.journal"
+        self.policy_tree = policy_tree()
+        self.interrupt = None
         self.get_boot_queue = []
         self.set_boot_fail_on = set()
         self.parent_disk = None
+        self.extent = None
         self.sfdisk_json = None
         self.sfdisk_dump = None
         self.sfdisk_writes = []
@@ -142,7 +184,19 @@ class FakeEnv:
             report += "\n  none (no LocalPolicy yet)\n"
         self.inspections["other"] = subprocess_result(0, report)
 
+    def supply(self, name, kind, scope, online=None):
+        folder = self.supplies / name
+        folder.mkdir()
+        for field, value in (("type", kind), ("scope", scope), ("online", online)):
+            if value is not None:
+                (folder / field).write_text(value + "\n")
+        return folder / "online"
+
     def fake_out(self, *cmd):
+        if cmd == ("apfuse", "info", str(self.isc_img)):
+            return "volume slot 2: iSCPreboot\n"
+        if cmd == ("apfuse", "walk", "--no-xattrs", "--volume=2", str(self.isc_img)):
+            return self.policy_tree
         if cmd[0] == "lsblk":
             if "PKNAME" in cmd:
                 if self.parent_disk:
@@ -194,8 +248,24 @@ class FakeEnv:
                 if dev in self.inspections:
                     return self.inspections[dev]
                 text = self.post_grow_inspect_text if (self._grew and self.post_grow_inspect_text) else self.inspect_text
+                if "--container-uuid" in cmd and (self.rolled_back or not self.journal.exists()):
+                    return subprocess_result(self.stub_rcs.get("readback", 0), self.rollback_report)
                 return subprocess_result(0, text)
             rc = self.stub_rcs.get(sub, 0)
+            if sub == "rollback" and not rc:
+                self.rolled_back = True
+                self.journal.unlink(missing_ok=True)
+            if sub == "update-firmware" and "--commit" in cmd and not rc:
+                self.journal.write_bytes(self.staged_journal)
+            if sub in ("policy-retire", "policy-restore") and not rc:
+                if self.interrupt == (sub, "before"):
+                    raise KeyboardInterrupt
+                retire = sub == "policy-retire"
+                if self.policy_tree != policy_tree(retired=not retire):
+                    return subprocess_result(1, "")
+                self.policy_tree = policy_tree(retired=retire)
+                if self.interrupt == (sub, "after"):
+                    raise KeyboardInterrupt
             return subprocess_result(rc, "")
         if cmd[0] == "aurora-bless":
             self.bless_calls.append(list(cmd))
@@ -210,9 +280,14 @@ class FakeEnv:
         if cmd[0] == "sfdisk":
             self.sfdisk_writes.append(kw.get("input", ""))
             self.events.append(("sfdisk", cmd[-1]))
+            start, size = re.search(r"start=(\d+), size=(\d+),", kw["input"]).groups()
+            self.sfdisk_json["partitiontable"]["partitions"][0].update(start=int(start), size=int(size))
             return subprocess_result(0, "")
         if cmd[0] == "partx":
             self.events.append(("partx", cmd[-1]))
+            pt = self.sfdisk_json["partitiontable"]
+            part = pt["partitions"][0]
+            self.extent = tuple(part[key] * pt["sectorsize"] for key in ("start", "size"))
             return subprocess_result(0, "")
         if cmd[0] == "blockdev":
             return subprocess_result(0, "")
@@ -367,8 +442,13 @@ class FlowTests(unittest.TestCase):
         orig_chosen = UG.chosen
         with (
             mock.patch.object(UG.os, "geteuid", return_value=0),
+            mock.patch.object(UG, "WRITER_LOCK", env.tmp / "writer.lock"),
+            mock.patch.object(UG, "JOURNAL_DIR", str(env.tmp)),
+            mock.patch.object(UG, "POWER_SUPPLIES", env.supplies),
+            mock.patch.object(UG, "CHOSEN", str(env.chosen)),
             mock.patch.object(UG, "chosen", side_effect=lambda *n: orig_chosen(*n, chosen_dir=str(env.chosen) + "/")),
             mock.patch.object(UG, "out", side_effect=env.fake_out),
+            mock.patch.object(UG, "kernel_extent", side_effect=lambda _: env.extent),
             mock.patch.object(UG.subprocess, "run", side_effect=env.fake_run),
             mock.patch("builtins.input", return_value=user_input),
             redirect_stdout(buf),
@@ -438,7 +518,7 @@ class FlowTests(unittest.TestCase):
             self.assertFalse(env.backup_dir.exists())
             self.assertEqual(env.events, [])
 
-    def test_only_firmware_journal_suggests_cancel(self):
+    def test_only_firmware_journal_with_recovery_record_suggests_cancel(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = FakeEnv(tmp)
             for journal in ("", "journal file:", "journal file:\n  stage1 on System (PENDING, 1 operations)"):
@@ -448,8 +528,20 @@ class FlowTests(unittest.TestCase):
                 self.assertNotIn("--cancel", str(ctx.exception))
             env.inspect_text = sample_inspect(journal="journal file:\n  disarm on System (checkpoint 2, 2 operations)"
                                                        "\n  firmware-swap on Preboot (PENDING, 1 operations)")
-            with self.assertRaisesRegex(UG.Stop, "--cancel"):
+            with self.assertRaisesRegex(UG.Stop, "original --backup-dir") as ctx:
                 self._run(env, [])
+            self.assertNotIn("--cancel", str(ctx.exception))
+            self.assertEqual(env.events, [])
+            pending = env.inspect_text
+            env.inspect_text = sample_inspect()
+            env.backup_dir = Path(tmp) / "after growth"
+            self._run(env, ["--stage-only"])
+            env.events.clear()
+            env.inspect_text = pending
+            with self.assertRaisesRegex(UG.Stop, "--cancel") as ctx:
+                self._run(env, ["--check"])
+            self.assertEqual(shlex.split(str(ctx.exception).split("`")[1]),
+                             ["sudo", "aurora-upgrade", "--cancel", "--backup-dir", str(env.backup_dir)])
             self.assertEqual(env.events, [])
 
     def test_starred_ordinal_and_unenrolled_sibling(self):
@@ -535,6 +627,245 @@ class FlowTests(unittest.TestCase):
                 self.assertEqual(env.events, [])
                 self.assertEqual(env.default_vol, "Aurora")
 
+    def test_power_check_ignores_peripherals_and_requires_a_host_charger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = FakeEnv(tmp)
+            env.supply("mouse", "Battery", "Device")
+            self.assertEqual(self._run(env, ["--check"])[0], 0)
+            env.events.clear()
+            env.supply("battery", "Battery", "System")
+            env.supply("accessory", "USB", "Device", "1")
+            mains = env.supply("charger", "Mains", None, "0")
+            for args in (["--check"], [], ["--stage-only"], ["--grow-stub"]):
+                with self.subTest(args=args), self.assertRaisesRegex(UG.Stop, "power adapter"):
+                    self._run(env, args)
+                self.assertEqual(env.events, [])
+                self.assertFalse(env.backup_dir.exists())
+            mains.write_text("1\n")
+            self.assertEqual(self._run(env, ["--check"])[0], 0)
+
+    def test_missing_charger_status_and_unreadable_supply_stop_preflight(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = FakeEnv(tmp)
+            env.supply("battery", "Battery", "Unknown")
+            online = env.supply("usb", "USB", "System")
+            with self.assertRaisesRegex(UG.Stop, "power adapter"):
+                self._run(env, ["--check"])
+            online.mkdir()
+            with self.assertRaisesRegex(UG.Stop, "Cannot check external power"):
+                self._run(env, [])
+            self.assertFalse(env.events)
+            self.assertFalse(env.backup_dir.exists())
+
+    def test_undecodable_power_supply_stops_before_backup(self):
+        for field in ("type", "scope", "online"):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as tmp:
+                env = FakeEnv(tmp)
+                env.supply("battery", "Battery", "System")
+                cable = env.supply("usb", "USB", "System", "1")
+                (cable.parent / field).write_bytes(b"\xff\n")
+                with self.assertRaisesRegex(UG.Stop, "Cannot check external power"):
+                    self._run(env, [])
+                self.assertFalse(env.events)
+                self.assertFalse(env.backup_dir.exists())
+                self.assertFalse(env.sfdisk_writes)
+                self.assertFalse(any("--commit" in cmd for cmd in env.stub_calls))
+
+    def test_malformed_readings_do_not_authorize_upgrade(self):
+        cases = [
+            ("online", b"1\x1c\n", False), ("online", "1\u00a0".encode(), False),
+            ("present", b"1\x1f", False), ("capacity", b"51\x1c", True),
+            ("capacity", b"+51", True), ("capacity", b"0051", True),
+            ("status", b"Discharging\x00", True),
+        ]
+        for field, value, grow in cases:
+            with self.subTest(field=field, value=value), tempfile.TemporaryDirectory() as tmp:
+                env = self.cramped_stub(tmp)[0] if grow else FakeEnv(tmp)
+                env.chassis.write_bytes(b"laptop\0")
+                battery = env.supply("battery", "Battery", "System").parent
+                (battery / "capacity").write_text("51\n")
+                cable = env.supply("usb", "USB", "System", "1")
+                (cable if field == "online" else battery / field).write_bytes(value)
+                args = ["--grow-stub", "--grow-target-mb", "4096"] if grow else []
+                with mock.patch.object(UG.Upgrade, "confirm") as confirm:
+                    with self.assertRaises(UG.Stop):
+                        self._run(env, args)
+                    confirm.assert_not_called()
+                self.assertFalse(env.events or env.sfdisk_writes or env.backup_dir.exists())
+
+    def test_missing_laptop_battery_never_identifies_a_desktop(self):
+        for chassis in (b"laptop\0", b"unknown\0", None):
+            for args in (["--check"], [], ["--stage-only"], ["--grow-stub"]):
+                with self.subTest(chassis=chassis, args=args), tempfile.TemporaryDirectory() as tmp:
+                    env = FakeEnv(tmp)
+                    if chassis is None:
+                        env.chassis.unlink()
+                    else:
+                        env.chassis.write_bytes(chassis)
+                    env.supply("mouse", "Battery", "Device")
+                    env.supply("charger", "Mains", None, "1")
+                    with self.assertRaisesRegex(UG.Stop, "host battery"):
+                        self._run(env, args)
+                    self.assertFalse(env.events)
+                    self.assertFalse(env.backup_dir.exists())
+
+    def test_battery_free_desktop_profiles(self):
+        for chassis in ("desktop", "all-in-one", "server"):
+            with self.subTest(chassis=chassis), tempfile.TemporaryDirectory() as tmp:
+                env = FakeEnv(tmp)
+                env.chassis.write_bytes(chassis.encode() + b"\0")
+                self.assertEqual(self._run(env, ["--check"])[0], 0)
+
+    def test_absent_host_battery_with_stale_capacity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = FakeEnv(tmp)
+            env.chassis.write_bytes(b"laptop\0")
+            bat = env.supply("battery", "Battery", None).parent
+            (bat / "capacity").write_text("51\n")
+            (bat / "present").write_text("0\n")
+            env.supply("charger", "USB", None, "1")
+            with self.assertRaisesRegex(UG.Stop, "host battery"):
+                self._run(env, [])
+            self.assertFalse(env.events)
+            self.assertFalse(env.backup_dir.exists())
+
+    def test_grow_requires_valid_host_charge_above_half(self):
+        for level in (None, "", "-1", "abc", "50", "51", "100", "101"):
+            with self.subTest(level=level), tempfile.TemporaryDirectory() as tmp:
+                env, _, _ = self.cramped_stub(tmp)
+                env.chassis.write_bytes(b"laptop\0")
+                bat = env.supply("battery", "Battery", None).parent
+                (bat / "present").write_text("1\n")
+                if level is not None:
+                    (bat / "capacity").write_text(level + "\n")
+                env.supply("mouse", "Battery", "Device")
+                env.supply("charger", "USB", None, "1")
+                args = ["--check", "--grow-stub", "--grow-target-mb", "4096"]
+                if level in ("51", "100"):
+                    self.assertEqual(self._run(env, args)[0], 0)
+                else:
+                    with self.assertRaisesRegex(UG.Stop, "above 50%"):
+                        self._run(env, args)
+                self.assertFalse(env.backup_dir.exists())
+                self.assertFalse(env.sfdisk_writes)
+
+    def test_growth_distinguishes_idle_usb_ports_from_desktop_mains(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env, _, _ = self.cramped_stub(tmp)
+            env.supply("keyboard", "Battery", "Device")
+            env.supply("mouse", "Battery", "Device")
+            port = env.supply("port1", "USB", None, "0")
+            env.supply("port2", "USB", None, "0")
+            args = ["--grow-stub", "--grow-target-mb", "4096"]
+            self.assertEqual(self._run(env, ["--check", *args])[0], 0)
+            mains = env.supply("ac", "Mains", None, "0")
+            for online in ("0", "1"):
+                port.write_text(online)
+                with self.assertRaisesRegex(UG.Stop, "mains"):
+                    self._run(env, args)
+                self.assertFalse(env.backup_dir.exists())
+                self.assertFalse(env.sfdisk_writes)
+            mains.write_text("1")
+            self.assertEqual(self._run(env, ["--check", *args])[0], 0)
+
+    def test_growth_checks_usb_charger_types_and_ignores_peripherals(self):
+        for kind in ("USB_DCP", "USB_CDP", "USB_ACA", "USB_C", "USB_PD", "USB_PD_DRP"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                env, _, _ = self.cramped_stub(tmp)
+                env.chassis.write_bytes(b"laptop\0")
+                bat = env.supply("battery", "Battery", "System").parent
+                (bat / "capacity").write_text("51")
+                env.supply("peripheral", kind, "Device", "1")
+                port = env.supply("port", kind, None, "0")
+                args = ["--check", "--grow-stub", "--grow-target-mb", "4096"]
+                with self.assertRaisesRegex(UG.Stop, "power adapter"):
+                    self._run(env, args)
+                port.write_text("1")
+                self.assertEqual(self._run(env, args)[0], 0)
+
+    def test_growth_refuses_unrecognized_host_supply(self):
+        for chassis in ("desktop", "laptop"):
+            with self.subTest(chassis=chassis), tempfile.TemporaryDirectory() as tmp:
+                env, _, _ = self.cramped_stub(tmp)
+                env.chassis.write_bytes(chassis.encode() + b"\0")
+                if chassis == "laptop":
+                    bat = env.supply("battery", "Battery", "System").parent
+                    (bat / "capacity").write_text("51")
+                env.supply("ac", "Mains", None, "1")
+                other = env.supply("unidentified", "Unknown", "System", "1").parent
+                args = ["--grow-stub", "--grow-target-mb", "4096"]
+                with self.assertRaisesRegex(UG.Stop, "unrecognized host power"):
+                    self._run(env, args)
+                self.assertFalse(env.backup_dir.exists())
+                self.assertFalse(env.sfdisk_writes)
+                (other / "scope").write_text("Device")
+                self.assertEqual(self._run(env, ["--check", *args])[0], 0)
+
+    def test_growth_refuses_a_discharging_host_even_with_external_power_online(self):
+        for charger in ("Mains", "USB"):
+            with self.subTest(charger=charger), tempfile.TemporaryDirectory() as tmp:
+                env, _, _ = self.cramped_stub(tmp)
+                env.chassis.write_bytes(b"laptop\0")
+                env.supply("adapter", charger, None, "1")
+                bat = env.supply("battery", "Battery", "System").parent
+                (bat / "capacity").write_text("51\n")
+                (bat / "status").write_text("Discharging\n")
+                args = ["--grow-stub", "--grow-target-mb", "4096"]
+                with self.assertRaisesRegex(UG.Stop, "discharging"):
+                    self._run(env, args)
+                self.assertFalse(env.events)
+                self.assertFalse(env.backup_dir.exists())
+                self.assertFalse(env.sfdisk_writes)
+                (bat / "status").write_text("Not charging\n")
+                mouse = env.supply("mouse", "Battery", "Device").parent
+                (mouse / "status").write_text("Discharging\n")
+                self.assertEqual(self._run(env, ["--check", *args])[0], 0)
+
+    def test_battery_driver_disappears_after_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = FakeEnv(tmp)
+            env.chassis.write_bytes(b"laptop\0")
+            bat = env.supply("battery", "Battery", "System").parent
+            env.supply("charger", "Mains", None, "1")
+            original = UG.Upgrade.backup
+
+            def lose_battery(upgrade):
+                original(upgrade)
+                bat.rename(env.tmp / "disconnected")
+
+            with mock.patch.object(UG.Upgrade, "backup", lose_battery):
+                with self.assertRaisesRegex(UG.Stop, "host battery"):
+                    self._run(env, [])
+            self.assertTrue(env.backup_dir.exists())
+            self.assertFalse(env.events)
+            self.assertFalse(env.journal.exists())
+
+    def test_power_loss_before_growth_or_staging(self):
+        steps = ("confirm", "backup", "grow_stub")
+        for method, drop in itertools.product(steps, ("unplug", "charge")):
+            with self.subTest(method=method, drop=drop), tempfile.TemporaryDirectory() as tmp:
+                env, _, _ = self.cramped_stub(tmp)
+                bat = env.supply("battery", "Battery", None).parent
+                (bat / "capacity").write_text("51\n")
+                cable = env.supply("usb", "USB", "System", "1")
+                original = getattr(UG.Upgrade, method)
+
+                def lose_power(upgrade):
+                    original(upgrade)
+                    if drop == "unplug":
+                        cable.write_text("0\n")
+                    else:
+                        (bat / "capacity").write_text("50\n")
+
+                with mock.patch.object(UG.Upgrade, method, lose_power):
+                    with self.assertRaisesRegex(UG.Stop, "power adapter" if drop == "unplug" else "above 50%"):
+                        self._run(env, ["--grow-stub", "--grow-target-mb", "4096"])
+                self.assertEqual(env.backup_dir.exists(), method != "confirm")
+                self.assertEqual(bool(env.sfdisk_writes), method == "grow_stub")
+                self.assertFalse(any("--commit" in cmd for cmd in env.stub_calls))
+                self.assertFalse(env.journal.exists())
+                self.assertEqual(env.default_vol, "Aurora")
+
     def test_stage_only_stays_in_linux_and_can_cancel(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = FakeEnv(tmp)
@@ -544,6 +875,7 @@ class FlowTests(unittest.TestCase):
             self.assertNotIn("two Recovery visits", text)
             self.assertEqual(env.events, [("stub", "update-firmware")])
             env.events.clear()
+            env.supply("battery", "Battery", "System")
             rc, _ = self._run(env, ["--cancel"])
             self.assertEqual(rc, 0)
             self.assertEqual(env.events, [("stub", "rollback")])
@@ -562,6 +894,7 @@ class FlowTests(unittest.TestCase):
             rc, text = self._run(env, ["--check"])
             self.assertEqual(rc, 0)
             self.assertIn("disarmed automatically", text)
+            self.assertIn("skipped the restore image and its paired Recovery image", text)
             self.assertFalse(any(c[1] == "update-firmware" for c in env.stub_calls))
 
     def test_check_refuses_below_system_fw_floor(self):
@@ -620,6 +953,50 @@ class FlowTests(unittest.TestCase):
             self.assertIn("Nothing was changed", str(ctx.exception))
             self.assertFalse(env.backup_dir.exists())
 
+    def test_retry_after_growth_preserves_earlier_backups(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env, _, _ = self.cramped_stub(tmp)
+            env.chassis.write_bytes(b"laptop\0")
+            bat = env.supply("battery", "Battery", "System").parent
+            (bat / "capacity").write_text("51\n")
+            cable = env.supply("usb", "USB", "System", "1")
+            grow = UG.Upgrade.grow_stub
+            original = env.stub_img.read_bytes()
+
+            def stop_after_growth(upgrade):
+                grow(upgrade)
+                # The fake helper updates the report only. Model the changed
+                # container length that a real successful resize leaves behind.
+                env.stub_img.write_bytes(original + bytes(4096))
+                cable.write_text("0\n")
+
+            args = ["--grow-stub", "--grow-target-mb", "4096"]
+            with mock.patch.object(UG.Upgrade, "grow_stub", stop_after_growth):
+                with self.assertRaisesRegex(UG.Stop, "power adapter"):
+                    self._run(env, args)
+            self.assertTrue(env._grew)
+            self.assertEqual(len(env.sfdisk_writes), 1)
+            self.assertFalse(env.journal.exists())
+            old = env.backup_dir
+            saved = {p.name: p.read_bytes() for p in old.iterdir()}
+            self.assertEqual(len(saved), 3)
+            first = old / f"{CONTAINER}-26.6.2.img.zst"
+            self.assertEqual(real_subprocess_run(
+                ["zstd", "-qdc", first], capture_output=True, check=True).stdout, original)
+            cable.write_text("1\n")
+            with self.assertRaisesRegex(UG.Stop, "failed verification") as stopped:
+                self._run(env, args)
+            self.assertNotIn("remove or move", str(stopped.exception))
+            self.assertIn("--backup-dir", str(stopped.exception))
+            self.assertFalse(env.journal.exists())
+            self.assertEqual(len(env.sfdisk_writes), 1)
+            env.backup_dir = Path(tmp) / "second attempt"
+            self.assertEqual(self._run(env, args)[0], 0)
+            self.assertEqual(self._run(env, ["--cancel"])[0], 0)
+            self.assertEqual(env.default_vol, "Aurora")
+            self.assertEqual(len(env.sfdisk_writes), 1)
+            self.assertEqual({p.name: p.read_bytes() for p in old.iterdir()}, saved)
+
     def test_upgrade_refuses_truncated_or_mismatched_reused_backup(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = FakeEnv(tmp)
@@ -662,14 +1039,17 @@ class FlowTests(unittest.TestCase):
     def test_upgrade_default_readback_failure_restores_default_and_rolls_back(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = FakeEnv(tmp)
-            # 1st --get-boot (preflight check): "Aurora"
-            # 2nd --get-boot (read-back after switching to Macintosh HD): fails
-            # 3rd --get-boot (read-back after restoring Aurora): "Aurora"
-            env.get_boot_queue = [
-                "Aurora",
-                UG.subprocess.CalledProcessError(1, ["aurora-bless", "--get-boot"]),
-                "Aurora",
-            ]
+            # Fail the first read after the switch, regardless of the
+            # number of read-only checks before the NVRAM write.
+            run = env.fake_run
+
+            def fail_readback(cmd, **kwargs):
+                result = run(cmd, **kwargs)
+                if "--set-boot" in cmd and env.default_vol == "Macintosh HD":
+                    env.get_boot_queue.append(UG.subprocess.CalledProcessError(1, ["aurora-bless", "--get-boot"]))
+                return result
+
+            env.fake_run = fail_readback
             with self.assertRaises(UG.Stop) as ctx:
                 self._run(env, [])
             self.assertIn("old firmware and startup volume are back", str(ctx.exception))
@@ -684,6 +1064,252 @@ class FlowTests(unittest.TestCase):
                 ],
             )
             self.assertFalse((env.backup_dir / f"{CONTAINER}-state.json").exists())
+
+    def test_cancel_instructions_preserve_the_backup_directory(self):
+        for path in ("full", "stage-only", "failed restore"):
+            with self.subTest(path=path), tempfile.TemporaryDirectory() as tmp:
+                env = FakeEnv(tmp)
+                env.backup_dir = Path(tmp) / "Owner's backup files"
+                if path == "failed restore":
+                    env.stub_rcs["policy-retire"] = 1
+                    env.set_boot_fail_on.add("Aurora")
+                    with self.assertRaises(UG.Stop) as exc:
+                        self._run(env, [])
+                    command = str(exc.exception).split("Run `")[1].split("`")[0]
+                    env.set_boot_fail_on.clear()
+                    env.stub_rcs.clear()
+                else:
+                    _, output = self._run(env, ["--stage-only"] if path == "stage-only" else [])
+                    command = next(line for line in output.splitlines() if "sudo aurora-upgrade --cancel" in line)
+                argv = shlex.split(command)
+                self.assertEqual(argv, ["sudo", "aurora-upgrade", "--cancel", "--backup-dir", str(env.backup_dir)])
+                # A fresh shell only knows the directory in the printed command.
+                env.backup_dir = Path(tmp) / "other"
+                self.assertEqual(self._run(env, argv[2:])[0], 0)
+                self.assertEqual(env.default_vol, "Aurora")
+
+    def test_cancel_command_keeps_custom_helpers_and_resolves_relative_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = FakeEnv(tmp)
+            with mock.patch.object(UG.Upgrade, "cancel", lambda u: u.cancel_command()):
+                cmd, _ = self._run(env, ["--cancel", "--backup-dir", "saved state", "--aurora-bless",
+                                         "./tools/my bless"])
+            self.assertEqual(shlex.split(cmd), ["sudo", "aurora-upgrade", "--cancel",
+                                                "--backup-dir", os.path.join(os.getcwd(), "saved state"),
+                                                "--aurora-bless", os.path.join(os.getcwd(), "./tools/my bless")])
+
+    def test_one_writer_across_directories_before_inspection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = FakeEnv(tmp)
+            path = env.tmp / "writer.lock"
+            with path.open("wb") as holder:
+                fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                for mode in ([], ["--stage-only"], ["--grow-stub"], ["--cancel"]):
+                    with self.subTest(mode=mode), self.assertRaisesRegex(UG.Stop, "already running"):
+                        self._run(env, [*mode, "--backup-dir", str(env.tmp / "other")])
+                self.assertEqual(env.stub_calls, [])
+                self.assertEqual(env.events, [])
+                self.assertFalse((env.tmp / "other").exists())
+            inode = path.stat().st_ino
+            self.assertEqual(self._run(env, ["--stage-only"])[0], 0)
+            self.assertEqual(self._run(env, ["--cancel"])[0], 0)
+            self.assertEqual(path.stat().st_ino, inode)
+
+    def test_writer_lock_is_held_by_modifying_helpers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = FakeEnv(tmp)
+            path = env.tmp / "writer.lock"
+            run = env.fake_run
+            protected = []
+
+            def check(cmd, **kw):
+                if "--commit" in cmd or "--set-boot" in cmd or cmd[0] == "zstd":
+                    fd, = kw["pass_fds"]
+                    self.assertEqual(os.fstat(fd).st_ino, path.stat().st_ino)
+                    with path.open("rb") as contender, self.assertRaises(BlockingIOError):
+                        fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    protected.append(cmd[1])
+                return run(cmd, **kw)
+
+            env.fake_run = check
+            self.assertEqual(self._run(env, ["--check"])[0], 0)
+            self.assertFalse(path.exists())
+            self.assertEqual(self._run(env, [])[0], 0)
+            self.assertEqual(self._run(env, ["--cancel"])[0], 0)
+            self.assertEqual(protected, ["-q", "-q", "update-firmware", "--set-boot", "policy-retire",
+                                         "policy-restore", "rollback", "--set-boot"])
+
+    def test_writer_lock_failure_stops_before_inspection_and_releases_on_interrupt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = FakeEnv(tmp)
+            path = env.tmp / "writer.lock"
+            path.mkdir()
+            with self.assertRaisesRegex(UG.Stop, "upgrade lock"):
+                self._run(env, [])
+            self.assertEqual(env.stub_calls, [])
+            path.rmdir()
+            with mock.patch.object(UG.Upgrade, "confirm", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    self._run(env, [])
+            self.assertFalse(env.backup_dir.exists())
+            self.assertEqual(self._run(env, ["--stage-only"])[0], 0)
+
+    def test_new_directory_cannot_hide_pending_startup_restore(self):
+        for stop in ("automatic", "cancel", "rollback reply", "selection reply"):
+            with self.subTest(stop=stop), tempfile.TemporaryDirectory() as tmp:
+                env = FakeEnv(tmp)
+                if stop == "automatic":
+                    env.stub_rcs["policy-retire"] = 1
+                else:
+                    self._run(env, [])
+                if stop in ("automatic", "cancel"):
+                    env.set_boot_fail_on.add("Aurora")
+                run = env.fake_run
+
+                def interrupt(cmd, **kw):
+                    result = run(cmd, **kw)
+                    if ((stop == "rollback reply" and cmd[1] == "rollback")
+                            or (stop == "selection reply" and "--set-boot" in cmd)):
+                        raise KeyboardInterrupt
+                    return result
+
+                error = KeyboardInterrupt if stop.endswith("reply") else UG.Stop
+                with mock.patch.object(env, "fake_run", interrupt), self.assertRaises(error):
+                    self._run(env, [] if stop == "automatic" else ["--cancel"])
+                self.assertFalse(env.journal.exists())
+                state = env.backup_dir / f"{CONTAINER}-state.json"
+                before = state.read_bytes()
+                env.stub_rcs.clear()
+                env.set_boot_fail_on.clear()
+                env.events.clear()
+                if env.default_vol != "Aurora":
+                    env.volumes = "1) *Macintosh HD\n2) Aurora\n"
+                other = Path(tmp) / "second directory"
+                for flags in (["--check"], ["--stage-only"], ["--grow-stub"], []):
+                    with self.assertRaisesRegex(UG.Stop, "previous upgrade"):
+                        self._run(env, [*flags, "--backup-dir", str(other)])
+                    self.assertFalse(other.exists())
+                    self.assertEqual(env.events, [])
+                    self.assertEqual(state.read_bytes(), before)
+                # A stale copy in a different directory cannot finish the original restore.
+                other.mkdir()
+                (other / state.name).write_bytes(before)
+                with self.assertRaisesRegex(UG.Stop, "previous upgrade"):
+                    self._run(env, ["--cancel", "--backup-dir", str(other)])
+                self.assertEqual(env.events, [])
+                self.assertEqual(self._run(env, ["--cancel"])[0], 0)
+                self.assertEqual(env.events, [] if stop == "selection reply" else [("bless-set", "Aurora")])
+                self.assertFalse(state.exists())
+                env.volumes = "1) Macintosh HD\n2) *Aurora\n"
+                self.assertEqual(self._run(env, ["--check"])[0], 0)
+
+    def test_restore_marker_survives_missing_backup_and_sync_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = FakeEnv(tmp)
+            self._run(env, [])
+            marker = Path(tmp) / f"{CONTAINER}.startup-restore"
+            state = env.backup_dir / f"{CONTAINER}-state.json"
+            sync = UG.Upgrade.sync_directory
+
+            def fail_marker(directory):
+                if Path(directory) == Path(tmp):
+                    raise OSError("directory sync failed")
+                sync(directory)
+
+            env.events.clear()
+            with mock.patch.object(UG.Upgrade, "sync_directory", side_effect=fail_marker):
+                with self.assertRaisesRegex(UG.Stop, "Cannot record pending"):
+                    self._run(env, ["--cancel"])
+            self.assertEqual(env.events, [("stub", "policy-restore")])
+            self.assertTrue(env.journal.exists())
+            self.assertEqual(marker.readlink(), state.resolve())
+            env.events.clear()
+            saved = env.backup_dir.rename(Path(tmp) / "off line")
+            with self.assertRaisesRegex(UG.Stop, "previous upgrade"):
+                self._run(env, ["--check"])
+            self.assertEqual(env.events, [])
+            saved.rename(env.backup_dir)
+            alias = Path(tmp) / "same directory"
+            alias.symlink_to(env.backup_dir)
+            self.assertEqual(self._run(env, ["--cancel", "--backup-dir", str(alias)])[0], 0)
+            self.assertFalse(marker.is_symlink())
+            self.assertFalse(state.exists())
+
+    def test_restore_marker_never_replaces_another_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = FakeEnv(tmp)
+            self._run(env, [])
+            marker = Path(tmp) / f"{CONTAINER}.startup-restore"
+            marker.write_bytes(b"unknown")
+            env.events.clear()
+            with self.assertRaisesRegex(UG.Stop, "Cannot check for a previous upgrade"):
+                self._run(env, ["--cancel"])
+            self.assertEqual(env.events, [])
+            self.assertEqual(marker.read_bytes(), b"unknown")
+            self.assertTrue(env.journal.exists())
+
+    def test_new_upgrade_preserves_unfinished_default_restore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = FakeEnv(tmp, stub_rcs={"policy-retire": 1})
+            env.set_boot_fail_on.add("Aurora")
+            with self.assertRaisesRegex(UG.Stop, "recovery state kept"):
+                self._run(env, [])
+            state = env.backup_dir / f"{CONTAINER}-state.json"
+            before = state.read_bytes()
+            env.stub_rcs.clear()
+            env.events.clear()
+            for args in (["--check"], ["--stage-only"], ["--grow-stub"], []):
+                with self.subTest(args=args), self.assertRaisesRegex(UG.Stop, "previous upgrade"):
+                    self._run(env, args)
+                self.assertEqual(env.events, [])
+                self.assertEqual(state.read_bytes(), before)
+                self.assertEqual(env.default_vol, "Macintosh HD")
+
+    def test_retry_after_verified_rollback_never_repeats_an_undo(self):
+        for case in ("reply lost", "write failed", "another journal", "policy changed", "default changed"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                env = FakeEnv(tmp)
+                self._run(env, [])
+                if case == "reply lost":
+                    run = env.fake_run
+
+                    def lose_reply(cmd, **kw):
+                        result = run(cmd, **kw)
+                        if "--set-boot" in cmd:
+                            raise KeyboardInterrupt
+                        return result
+
+                    with mock.patch.object(env, "fake_run", lose_reply), self.assertRaises(KeyboardInterrupt):
+                        self._run(env, ["--cancel"])
+                    self.assertEqual(env.default_vol, "Aurora")
+                else:
+                    env.set_boot_fail_on.add("Aurora")
+                    with self.assertRaises(UG.Stop):
+                        self._run(env, ["--cancel"])
+                state = env.backup_dir / f"{CONTAINER}-state.json"
+                before = state.read_bytes()
+                env.set_boot_fail_on.clear()
+                env.events.clear()
+                if case == "default changed":
+                    env.get_boot_queue = ["Macintosh HD", "Third volume"]
+                elif case == "another journal":
+                    env.journal.write_bytes(b"later upgrade")
+                    env.rollback_report = env.rollback_report.replace("no update in progress", "pending")
+                elif case == "policy changed":
+                    env.policy_tree = policy_tree(content="b")
+                if case in ("another journal", "policy changed", "default changed"):
+                    with self.assertRaises(UG.Stop):
+                        self._run(env, ["--cancel"])
+                    self.assertEqual(state.read_bytes(), before)
+                    self.assertEqual(env.default_vol, "Macintosh HD")
+                    if case == "another journal":
+                        self.assertTrue(env.journal.exists())
+                        self.assertEqual(env.journal.read_bytes(), b"later upgrade")
+                else:
+                    self.assertEqual(self._run(env, ["--cancel"])[0], 0)
+                    self.assertEqual(env.default_vol, "Aurora")
+                    self.assertFalse(state.exists())
+                self.assertEqual(env.events, [("bless-set", "Aurora")] if case == "write failed" else [])
 
     def test_upgrade_failed_default_restore_keeps_state_and_reports_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -717,6 +1343,450 @@ class FlowTests(unittest.TestCase):
             self.assertIn("old firmware could not be put back", str(ctx.exception))
             self.assertEqual(env.default_vol, "Macintosh HD")
             self.assertTrue((env.backup_dir / f"{CONTAINER}-state.json").exists())
+
+    def test_cancel_recovers_on_each_side_of_both_policy_renames(self):
+        for command in ("policy-retire", "policy-restore"):
+            for when in ("before", "after"):
+                with self.subTest(command=command, when=when), tempfile.TemporaryDirectory() as tmp:
+                    env = FakeEnv(tmp)
+                    if command == "policy-restore":
+                        self._run(env, [])
+                    env.interrupt = command, when
+                    with self.assertRaises(KeyboardInterrupt):
+                        self._run(env, [] if command == "policy-retire" else ["--cancel"])
+                    self.assertEqual(env.default_vol, "Macintosh HD")
+                    saved = env.policy_tree == policy_tree(retired=True)
+                    env.interrupt = None
+                    env.events.clear()
+                    self.assertEqual(self._run(env, ["--cancel"])[0], 0)
+                    expected = [("stub", "policy-restore")] if saved else []
+                    self.assertEqual(env.events, expected + [("stub", "rollback"), ("bless-set", "Aurora")])
+                    self.assertEqual(env.policy_tree, policy_tree())
+                    self.assertFalse((env.backup_dir / f"{CONTAINER}-state.json").exists())
+
+    def test_cancel_keeps_fallback_when_retirement_is_uncertain(self):
+        for change in ("both", "missing", "different", "unreadable", "journal", "default", "sibling"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
+                env = FakeEnv(tmp)
+                env.interrupt = "policy-retire", "after"
+                with self.assertRaises(KeyboardInterrupt):
+                    self._run(env, [])
+                env.interrupt = None
+                env.events.clear()
+                if change == "both":
+                    env.policy_tree += policy_tree(content="b")
+                elif change == "missing":
+                    env.policy_tree = ""
+                elif change == "different":
+                    env.policy_tree = policy_tree(retired=True, content="b")
+                elif change == "unreadable":
+                    env.policy_tree = env.policy_tree.replace("a" * 64, "unreadable")
+                elif change == "journal":
+                    env.journal.write_bytes(b"later update")
+                elif change == "default":
+                    env.default_vol = "Third volume"
+                else:
+                    env.policy_tree += policy_tree("11111111-1111-1111-1111-111111111111")
+                state = env.backup_dir / f"{CONTAINER}-state.json"
+                previous = state.read_bytes()
+                with self.assertRaises(UG.Stop):
+                    self._run(env, ["--cancel"])
+                self.assertEqual(env.events, [])
+                self.assertEqual(state.read_bytes(), previous)
+
+    def test_saved_target_policy_stops_before_growth_or_backup(self):
+        for args in (["--check"], ["--stage-only"], ["--grow-stub"], []):
+            for saved in (policy_tree(retired=True), policy_tree(retired=True).splitlines(True)[0]):
+                with self.subTest(args=args, saved=saved), tempfile.TemporaryDirectory() as tmp:
+                    env = FakeEnv(tmp)
+                    env.policy_tree += saved
+                    with self.assertRaisesRegex(UG.Stop, "saved startup policy"):
+                        self._run(env, args)
+                    self.assertEqual(env.events, [])
+                    self.assertEqual(env.bless_calls, [])
+                    self.assertFalse(env.backup_dir.exists())
+
+    def test_external_retirement_between_check_and_prepare_is_not_ours_to_restore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = FakeEnv(tmp)
+            run = env.fake_run
+
+            def external_retire(cmd, **kw):
+                result = run(cmd, **kw)
+                if cmd[1] == "--set-boot":
+                    env.policy_tree = policy_tree(retired=True)
+                return result
+
+            env.fake_run = external_retire
+            with self.assertRaisesRegex(UG.Stop, "Another operation"):
+                self._run(env, [])
+            with self.assertRaisesRegex(UG.Stop, "Another operation"):
+                self._run(env, ["--cancel"])
+            self.assertEqual(env.events, [("stub", "update-firmware"), ("bless-set", "Macintosh HD")])
+            self.assertEqual(env.default_vol, "Macintosh HD")
+
+    def test_unidentified_startup_volume_preserves_journal_guidance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = FakeEnv(tmp)
+            env.inspections[str(env.stub_img)] = subprocess_result(1, "")
+            env.journal.write_bytes(b"\xff")
+            for mode in (["--check"], ["--cancel"]):
+                with self.assertRaisesRegex(UG.Stop, "Keep any upgrade record, journal and backups") as error:
+                    self._run(env, mode)
+                self.assertIn("aurora-stub inspect", str(error.exception))
+                self.assertNotIn("--cancel", str(error.exception))
+                self.assertEqual(env.journal.read_bytes(), b"\xff")
+                self.assertEqual(env.events, [])
+
+    def test_unified_upgrade_owns_the_journal_until_finalized(self):
+        for mode in ([], ["--check"], ["--stage-only"], ["--cancel"]):
+            for case in ("preflight", "backed-up", "staged", "policy-reset", "policy-commit-ambiguous",
+                         "ready-for-recovery", "closing", "unreadable", "unknown-helper",
+                         "warning", "ambiguous", "missing-flags", "bad-flags", "duplicate", "wrong-path"):
+                with self.subTest(mode=mode, case=case), tempfile.TemporaryDirectory() as tmp:
+                    env = FakeEnv(tmp)
+                    record = env.tmp / f"{CONTAINER}.upgrade-state.json"
+                    record.write_text("record")
+                    if case == "staged":
+                        env.journal.write_bytes(b"staged")
+                    original = env.fake_run
+                    seen = []
+
+                    def report(cmd, **kwargs):
+                        if cmd[1] != "upgrade-stub":
+                            return original(cmd, **kwargs)
+                        self.assertEqual(cmd, ["aurora-stub", "upgrade-stub", "--status",
+                                               "--device", str(env.stub_img), "--container-uuid",
+                                               CONTAINER, "--isc", str(env.isc_img)])
+                        seen.append(cmd)
+                        if case == "unreadable":
+                            raise OSError("unavailable")
+                        path = "other" if case == "wrong-path" else record
+                        phase = case if case in ("preflight", "backed-up", "staged", "policy-reset",
+                                                 "policy-commit-ambiguous", "ready-for-recovery",
+                                                 "closing") else "finalized"
+                        text = f"  upgrade state:   {phase} ({path})\n"
+                        if case == "duplicate":
+                            text += f"  upgrade state:   closing ({path})\n"
+                        if case == "warning":
+                            text += "  ACTION REQUIRED: Check policy status.\n"
+                        if case == "bad-flags":
+                            text += "  saved flags:     unknown, ambiguous=NO\n"
+                        elif case != "missing-flags":
+                            ambiguous = "yes" if case == "ambiguous" else "NO"
+                            text += ("  saved flags:     retired=yes, commit_sent=yes, "
+                                     f"committed=yes, ambiguous={ambiguous}\n")
+                        return subprocess_result(2 if case == "unknown-helper" else 0, text)
+
+                    env.fake_run = report
+                    with mock.patch.object(UG.Upgrade, "confirm") as confirm:
+                        with self.assertRaisesRegex(UG.Stop, "upgrade-stub --status"):
+                            self._run(env, mode)
+                        confirm.assert_not_called()
+                    self.assertEqual(len(seen), 1)
+                    self.assertEqual(record.read_text(), "record")
+                    self.assertEqual(env.events, [])
+                    self.assertFalse(env.backup_dir.exists())
+                    if case == "staged":
+                        self.assertEqual(env.journal.read_bytes(), b"staged")
+
+    def test_unified_record_appearing_during_prompt_or_backup(self):
+        for hook in ("confirm", "backup"):
+            with self.subTest(hook=hook), tempfile.TemporaryDirectory() as tmp:
+                env = FakeEnv(tmp)
+                record = env.tmp / f"{CONTAINER}.upgrade-state.json"
+                with mock.patch.object(UG.Upgrade, hook, side_effect=lambda: record.mkdir()):
+                    with self.assertRaisesRegex(UG.Stop, "upgrade-stub --status"):
+                        self._run(env, [])
+                self.assertFalse(env.backup_dir.exists())
+                self.assertEqual(env.events, [])
+
+    def test_unified_record_appearing_during_growth_keeps_the_backups(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env, _, _ = self.cramped_stub(tmp)
+            record = env.tmp / f"{CONTAINER}.upgrade-state.json"
+            with mock.patch.object(UG.Upgrade, "grow_stub", side_effect=lambda: record.mkdir()):
+                with self.assertRaisesRegex(UG.Stop, "upgrade-stub --status"):
+                    self._run(env, ["--grow-stub", "--grow-target-mb", "4096"])
+            self.assertTrue(env.backup_dir.exists())
+            self.assertTrue(record.is_dir())
+            self.assertFalse(env.journal.exists())
+            self.assertEqual(env.events, [])
+
+    def test_legacy_cancel_keeps_unified_history(self):
+        for case in ("sibling", "done", "conflict"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                env = FakeEnv(tmp)
+                self._run(env, [])
+                env.events.clear()
+                container = OTHER_GROUP if case == "sibling" else CONTAINER
+                record = env.tmp / f"{container}.upgrade-state.json"
+                record.write_text("record")
+                state = env.backup_dir / f"{CONTAINER}-state.json"
+                before = state.read_bytes(), env.journal.read_bytes()
+                original = env.fake_run
+
+                def report(cmd, **kwargs):
+                    if cmd[1] != "upgrade-stub":
+                        return original(cmd, **kwargs)
+                    self.assertNotEqual(case, "sibling")
+                    phase = "closing" if case == "conflict" else "finalized"
+                    return subprocess_result(0, f"  upgrade state:   {phase} ({record})\n"
+                                             "  saved flags:     retired=yes, commit_sent=NO, "
+                                             "committed=NO, ambiguous=NO\n")
+
+                env.fake_run = report
+                if case == "conflict":
+                    with self.assertRaisesRegex(UG.Stop, "upgrade-stub --status"):
+                        self._run(env, ["--cancel"])
+                    self.assertEqual(before, (state.read_bytes(), env.journal.read_bytes()))
+                    self.assertEqual(env.events, [])
+                else:
+                    self.assertEqual(self._run(env, ["--cancel"])[0], 0)
+                    self.assertFalse(state.exists())
+                    self.assertIn(("stub", "rollback"), env.events)
+                self.assertEqual(record.read_text(), "record")
+
+    def test_cancel_requires_the_staging_directory_even_after_growth(self):
+        for flags in ([], ["--stage-only"]):
+            with self.subTest(flags=flags), tempfile.TemporaryDirectory() as tmp:
+                env = FakeEnv(tmp)
+                old = env.backup_dir
+                old.mkdir()
+                saved = old / f"{CONTAINER}-gpt-before-grow.sfdisk"
+                saved.write_bytes(b"before growth")
+                env.backup_dir = Path(tmp) / "after growth"
+                self._run(env, flags)
+                state = env.backup_dir / f"{CONTAINER}-state.json"
+                before = state.read_bytes(), env.journal.read_bytes(), env.default_vol, env.policy_tree
+                env.events.clear()
+                with self.assertRaisesRegex(UG.Stop, "original --backup-dir"):
+                    self._run(env, ["--cancel", "--backup-dir", str(old)])
+                self.assertEqual(env.events, [])
+                self.assertEqual(before, (state.read_bytes(), env.journal.read_bytes(),
+                                          env.default_vol, env.policy_tree))
+                self.assertEqual(saved.read_bytes(), b"before growth")
+                self.assertEqual(self._run(env, ["--cancel"])[0], 0)
+                self.assertEqual(env.default_vol, "Aurora")
+                self.assertFalse(state.exists())
+
+    def test_cancel_refuses_unusable_records_before_rollback(self):
+        for text in ("", "{}", "null", "[]", "{", '{"container": "other"}',
+                     json.dumps({"container": CONTAINER})):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
+                env = FakeEnv(tmp)
+                self._run(env, ["--stage-only"])
+                state = env.backup_dir / f"{CONTAINER}-state.json"
+                state.write_text(text)
+                env.events.clear()
+                with self.assertRaisesRegex(UG.Stop, "recovery record"):
+                    self._run(env, ["--cancel"])
+                self.assertEqual(env.events, [])
+                self.assertEqual(state.read_text(), text)
+                self.assertEqual(env.journal.read_bytes(), env.staged_journal)
+
+    def test_cancel_rejects_inconsistent_staging_records(self):
+        for changes in ({"container": "other"}, {"name": "other"}, {"switched_default": "no"},
+                        {"group": "other"}, {"source_firmware": "other"}, {"stage_only": True},
+                        {"original_default": None}, {"fallback": ""}, {"retired_policy": 1}):
+            with self.subTest(changes=changes), tempfile.TemporaryDirectory() as tmp:
+                env = FakeEnv(tmp)
+                self._run(env, [])
+                path = env.backup_dir / f"{CONTAINER}-state.json"
+                path.write_text(json.dumps(json.loads(path.read_text()) | changes))
+                before = path.read_bytes(), env.journal.read_bytes(), env.default_vol, env.policy_tree
+                env.events.clear()
+                with self.assertRaisesRegex(UG.Stop, "recovery record"):
+                    self._run(env, ["--cancel"])
+                self.assertEqual(env.events, [])
+                self.assertEqual(before, (path.read_bytes(), env.journal.read_bytes(),
+                                          env.default_vol, env.policy_tree))
+
+    def test_legacy_state_still_cancels_before_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = FakeEnv(tmp)
+            self._run(env, [])
+            path = env.backup_dir / f"{CONTAINER}-state.json"
+            state = json.loads(path.read_text())
+            for key in ("policy_action", "policy_digest", "journal_digest", "group", "source_firmware"):
+                state.pop(key, None)
+            path.write_text(json.dumps(state))
+            env.events.clear()
+            self.assertEqual(self._run(env, ["--cancel"])[0], 0)
+            self.assertEqual(env.events, [("stub", "policy-restore"), ("stub", "rollback"),
+                                         ("bless-set", "Aurora")])
+
+    def test_sibling_saved_policy_does_not_block_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = FakeEnv(tmp)
+            env.policy_tree += policy_tree("11111111-1111-1111-1111-111111111111", retired=True)
+            self.assertEqual(self._run(env, ["--check"])[0], 0)
+
+    def test_prepare_failure_keeps_fallback_if_rollback_readback_is_incomplete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = FakeEnv(tmp, stub_rcs={"policy-retire": 1})
+            env.rollback_report = env.rollback_report.split("Recovery:")[0]
+            with self.assertRaisesRegex(UG.Stop, "Cannot verify the original firmware"):
+                self._run(env, [])
+            self.assertEqual(env.default_vol, "Macintosh HD")
+            self.assertTrue((env.backup_dir / f"{CONTAINER}-state.json").exists())
+
+    def test_cancel_after_interrupted_rollback_checks_the_restored_generation(self):
+        for change in ("new firmware", "active", "ticket", "recovery", "unfinished", "inspect", "policy", "default"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
+                env = FakeEnv(tmp)
+                self._run(env, [])
+                env.stub_rcs["rollback"] = 1
+                with self.assertRaises(UG.Stop):
+                    self._run(env, ["--cancel"])
+                self.assertEqual(env.policy_tree, policy_tree())
+                state = env.backup_dir / f"{CONTAINER}-state.json"
+                saved = state.read_bytes()
+                env.stub_rcs.clear()
+                env.journal.unlink()
+                env.events.clear()
+                # The helper returns success for an empty journal, even if the
+                # original boot objects were never restored.
+                bad = {
+                    "new firmware": ("26.6.2", "27.2"),
+                    "active": ("boot/active: yes", "boot/active: NO"),
+                    "ticket": ("ticket: yes", "ticket: NO"),
+                    "recovery": ("same as Preboot", "DIFFERS from Preboot"),
+                    "unfinished": ("no update in progress", "pending"),
+                }
+                if change in bad:
+                    env.rollback_report = env.rollback_report.replace(*bad[change], 1)
+                elif change == "inspect":
+                    env.stub_rcs["readback"] = 1
+                elif change == "policy":
+                    env.policy_tree = policy_tree(content="b")
+                elif change == "default":
+                    env.default_vol = "Third volume"
+                before = env.default_vol
+                with self.assertRaises(UG.Stop):
+                    self._run(env, ["--cancel"])
+                self.assertEqual(env.default_vol, before)
+                self.assertEqual(state.read_bytes(), saved)
+                self.assertFalse(any(e[0] == "bless-set" for e in env.events))
+
+    def test_cancel_checks_each_generation_before_restoring_default(self):
+        # Newer helpers report every generation. Counting two positive
+        # answers across the entire listing can combine unrelated policies.
+        for case in ("split", "wrong role", "wrong name", "mismatch", "both valid"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                env = FakeEnv(tmp)
+                self._run(env, [])
+                env.events.clear()
+                report = env.rollback_report
+                start = report.index("  boot policy")
+                end = report.index("journal ")
+                pair = report[start:end]
+                boot, recovery = pair.split("  recovery policy ")
+                recovery = "  recovery policy " + recovery
+                other = pair.replace("1111111111111111", "2222222222222222")
+                if case == "wrong role":
+                    policies = boot + boot
+                elif case == "wrong name":
+                    policies = boot + recovery.replace("1111111111111111", "2222222222222222")
+                else:
+                    first = "  generation 1111111111111111…:\n"
+                    second = "  generation 2222222222222222…:\n"
+                    if case == "split":
+                        pair = boot + "  recovery: none\n"
+                        other = "  boot: none\n" + other[other.index("  recovery policy "):]
+                    if case == "mismatch":
+                        other = other.replace(": yes", ": NO")
+                    policies = first + pair + second + other
+                env.rollback_report = report[:start] + policies + report[end:]
+                if case == "both valid":
+                    self.assertEqual(self._run(env, ["--cancel"])[0], 0)
+                    self.assertEqual(env.default_vol, "Aurora")
+                else:
+                    with self.assertRaisesRegex(UG.Stop, "Cannot verify the original firmware"):
+                        self._run(env, ["--cancel"])
+                    self.assertEqual(env.default_vol, "Macintosh HD")
+                    self.assertTrue((env.backup_dir / f"{CONTAINER}-state.json").exists())
+
+    def test_cancel_only_resumes_the_original_rollback(self):
+        header = f"aurora-stub journal 1\ncontainer\t{CONTAINER}\n"
+        first = (f"step\tbundle\tPreboot\t{VGID}\t11\n"
+                 "op\tmkdir\tRestore.next\nop\twrite\tRestore.next/file\t5\t" + "a" * 64 + "\t644\n")
+        last = f"step\tswap\tSystem\t{VGID}\t12\nop\trename\told\tnew\n"
+        staged = header + first + last
+        remaining = header + first
+        undo = f"step\tundo bundle\tPreboot\t{VGID}\tpending\nop\tremove\tRestore.next\t2\n"
+        swap = f"step\tundo swap\tSystem\t{VGID}\tpending\nop\trename\tnew\told\n"
+        for label, journal, allowed in (
+            ("full", staged, True),
+            ("shorter", remaining, True),
+            ("pending rename", staged + swap, True),
+            ("pending removal", remaining + undo, True),
+            ("later update", header + last, False),
+            ("different checkpoint", remaining.replace("\t11\n", "\t21\n"), False),
+            ("partial step", remaining.split("op\twrite")[0], False),
+            ("changed operation", remaining.replace("file", "other"), False),
+            ("wrong volume", remaining + undo.replace(VGID, CONTAINER), False),
+            ("wrong inverse", staged + swap.replace("new\told", "old\tnew"), False),
+            ("extra operation", remaining + undo + "op\tremove\tother\t1\n", False),
+            ("empty", "", False),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                env = FakeEnv(tmp)
+                env.staged_journal = staged.encode()
+                self._run(env, [])
+                env.stub_rcs["rollback"] = 1
+                with self.assertRaises(UG.Stop):
+                    self._run(env, ["--cancel"])
+                state = env.backup_dir / f"{CONTAINER}-state.json"
+                saved = state.read_bytes()
+                self.assertNotIn(b"Restore.next", saved)
+                env.stub_rcs.clear()
+                env.events.clear()
+                env.journal.write_bytes(journal.encode())
+                if allowed:
+                    self.assertEqual(self._run(env, ["--cancel"])[0], 0)
+                    self.assertEqual(env.events, [("stub", "rollback"), ("bless-set", "Aurora")])
+                else:
+                    with self.assertRaises(UG.Stop):
+                        self._run(env, ["--cancel"])
+                    self.assertEqual(env.events, [])
+                    self.assertEqual(env.default_vol, "Macintosh HD")
+                    self.assertEqual(state.read_bytes(), saved)
+                    self.assertEqual(env.journal.read_bytes(), journal.encode())
+
+    def test_cancel_requires_a_bootable_enrolled_stage1(self):
+        for text, replacement in (
+            ("state: installed", "state: NOT BOOTABLE: no enrolled Stage 1"),
+            ("state: installed", "state: incomplete: missing Recovery app"),
+            ("state: installed", "state: INCONSISTENT"),
+            ("state: installed", ""),
+            (ENROLLED, "  enrolled Stage 1: none"),
+            ("bound to its manifest: yes", "bound to its manifest: NO"),
+            ("coih names the enrolled object: yes", "coih names the enrolled object: NO"),
+            ("the enrolled object carries that manifest: yes", ""),
+        ):
+            with self.subTest(text=text, replacement=replacement), tempfile.TemporaryDirectory() as tmp:
+                env = FakeEnv(tmp)
+                self._run(env, [])
+                env.rollback_report = env.rollback_report.replace(text, replacement)
+                with self.assertRaisesRegex(UG.Stop, "Cannot verify"):
+                    self._run(env, ["--cancel"])
+                self.assertEqual(env.default_vol, "Macintosh HD")
+                self.assertTrue((env.backup_dir / f"{CONTAINER}-state.json").exists())
+
+    def test_cancel_after_lost_final_undo_reply_accepts_restored_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = FakeEnv(tmp)
+            self._run(env, [])
+            env.stub_rcs["rollback"] = 1
+            with self.assertRaises(UG.Stop):
+                self._run(env, ["--cancel"])
+            env.journal.unlink()
+            env.stub_rcs.clear()
+            env.events.clear()
+            self.assertEqual(self._run(env, ["--cancel"])[0], 0)
+            self.assertEqual(env.events, [("bless-set", "Aurora")])
+            self.assertFalse((env.backup_dir / f"{CONTAINER}-state.json").exists())
 
     def test_cancel_rollback_failure_keeps_fallback_selected_and_state(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -755,15 +1825,196 @@ class FlowTests(unittest.TestCase):
             )
             self.assertFalse((env.backup_dir / f"{CONTAINER}-state.json").exists())
 
-    def test_upgrade_staging_failure_rolls_back_without_touching_default(self):
+    def test_failed_stage_without_journal_verifies_before_reporting_restoration(self):
+        for args in ([], ["--stage-only"]):
+            for change in ("none", "binding", "enrollment", "status", "version"):
+                with self.subTest(args=args, change=change), tempfile.TemporaryDirectory() as tmp:
+                    env = FakeEnv(tmp, stub_rcs={"update-firmware": 1})
+                    state = env.backup_dir / f"{CONTAINER}-state.json"
+                    if change == "binding":
+                        env.rollback_report = env.rollback_report.replace("boot/active: yes", "boot/active: NO")
+                    elif change == "enrollment":
+                        env.rollback_report = env.rollback_report.replace(ENROLLED, "  enrolled Stage 1: none")
+                    elif change == "status":
+                        env.stub_rcs["readback"] = 1
+                    elif change == "version":
+                        env.rollback_report = env.rollback_report.replace("26.6.2", "27.2")
+                    with self.assertRaises(UG.Stop) as exc:
+                        self._run(env, args)
+                    self.assertEqual("old firmware is back" in str(exc.exception), change == "none")
+                    self.assertEqual(state.exists(), change != "none")
+                    self.assertEqual(env.events, [("stub", "update-firmware")])
+                    self.assertEqual(env.stub_calls[-1][1], "inspect")
+                    self.assertEqual(env.default_vol, "Aurora")
+                    if args:
+                        self.assertFalse(env.bless_calls)
+
+    def test_failed_stage_with_journal_verifies_undo_and_keeps_retry_record(self):
+        for args in ([], ["--stage-only"]):
+            with self.subTest(args=args), tempfile.TemporaryDirectory() as tmp:
+                env = FakeEnv(tmp, stub_rcs={"rollback": 1})
+                state = env.backup_dir / f"{CONTAINER}-state.json"
+                real = env.fake_run
+
+                def fail_after_write(cmd, **kw):
+                    reply = real(cmd, **kw)
+                    if cmd[1] == "update-firmware":
+                        return subprocess_result(1, "")
+                    return reply
+
+                env.fake_run = fail_after_write
+                with self.assertRaises(UG.Stop):
+                    self._run(env, args)
+                self.assertEqual(env.events, [("stub", "update-firmware"), ("stub", "rollback")])
+                self.assertTrue(state.exists())
+                self.assertTrue(env.journal.exists())
+                env.stub_rcs.clear()
+                env.events.clear()
+                self.assertEqual(self._run(env, ["--cancel"])[0], 0)
+                self.assertEqual(env.events, [("stub", "rollback")])
+                self.assertEqual(env.stub_calls[-1][1], "inspect")
+                self.assertFalse(state.exists())
+                if args:
+                    self.assertFalse(env.bless_calls)
+
+    def test_interrupted_stage_never_adopts_a_later_journal(self):
+        for args in ([], ["--stage-only"]):
+            for step in ("disarm", "update-firmware"):
+                with self.subTest(args=args, step=step), tempfile.TemporaryDirectory() as tmp:
+                    text = sample_inspect(state="armed: test") if step == "disarm" else sample_inspect()
+                    env = FakeEnv(tmp, inspect_text=text)
+                    state = env.backup_dir / f"{CONTAINER}-state.json"
+                    real = env.fake_run
+
+                    def interrupt(cmd, **kw):
+                        reply = real(cmd, **kw)
+                        if cmd[1] == step:
+                            raise KeyboardInterrupt
+                        return reply
+
+                    env.fake_run = interrupt
+                    with self.assertRaises(KeyboardInterrupt):
+                        self._run(env, args)
+                    self.assertTrue(state.exists())
+                    saved = state.read_bytes()
+                    env.fake_run = real
+                    env.events.clear()
+                    env.journal.write_bytes(b"separate transaction")
+                    with self.assertRaises(UG.Stop):
+                        self._run(env, ["--cancel"])
+                    self.assertFalse(env.events)
+                    self.assertEqual(env.journal.read_bytes(), b"separate transaction")
+                    self.assertEqual(state.read_bytes(), saved)
+
+    def test_stage_only_cancel_checks_its_journal_without_startup_selection(self):
         with tempfile.TemporaryDirectory() as tmp:
-            env = FakeEnv(tmp, stub_rcs={"update-firmware": 1})
-            with self.assertRaises(UG.Stop) as ctx:
-                self._run(env, [])
-            self.assertIn("old firmware is back", str(ctx.exception))
-            self.assertEqual(env.default_vol, "Aurora")
-            subs = [c[1] for c in env.stub_calls if c[1] != "inspect"]
-            self.assertEqual(subs, ["update-firmware", "rollback"])
+            env = FakeEnv(tmp)
+            self._run(env, ["--stage-only"])
+            env.events.clear()
+            env.journal.write_bytes(b"separate transaction")
+            with self.assertRaises(UG.Stop):
+                self._run(env, ["--cancel"])
+            self.assertFalse(env.events)
+            self.assertFalse(env.bless_calls)
+            self.assertEqual(env.journal.read_bytes(), b"separate transaction")
+
+    def test_startup_change_during_confirmation_stops_before_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = FakeEnv(tmp)
+            confirm = UG.Upgrade.confirm
+
+            def change_default(upgrade):
+                confirm(upgrade)
+                env.default_vol = "Other"
+
+            with mock.patch.object(UG.Upgrade, "confirm", change_default):
+                with self.assertRaisesRegex(UG.Stop, "startup volume"):
+                    self._run(env, [])
+            self.assertFalse(env.backup_dir.exists())
+            self.assertFalse(env.events)
+
+    def test_startup_change_during_backup_stops_before_growth(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env, _, _ = self.cramped_stub(tmp)
+            backup = UG.Upgrade.backup
+
+            def change_default(upgrade):
+                backup(upgrade)
+                env.default_vol = "Other"
+
+            with mock.patch.object(UG.Upgrade, "backup", change_default):
+                with self.assertRaisesRegex(UG.Stop, "startup volume"):
+                    self._run(env, ["--grow-stub", "--grow-target-mb", "4096"])
+            self.assertFalse(env.sfdisk_writes)
+            self.assertFalse(env.events)
+            self.assertFalse(env.journal.exists())
+            self.assertEqual(env.default_vol, "Other")
+
+    def test_startup_change_during_staging_keeps_selection_and_records(self):
+        for active in (False, True):
+            for choice in ("Other", "unreadable", "Aurora Linux" if active else "Aurora"):
+                with self.subTest(active=active, choice=choice), tempfile.TemporaryDirectory() as tmp:
+                    initial = "Aurora" if active else "Aurora Linux"
+                    volumes = "1) *Aurora\n2) Aurora Linux" if active else "1) Aurora\n2) *Aurora Linux"
+                    env = FakeEnv(tmp, default_vol=initial, volumes=volumes + "\n3) Other\n")
+                    env.sibling("Aurora Linux", enrolled=True)
+                    run = env.fake_run
+
+                    def change_default(cmd, **kwargs):
+                        result = run(cmd, **kwargs)
+                        if cmd[1] == "update-firmware":
+                            if choice == "unreadable":
+                                env.get_boot_queue.append(UG.subprocess.CalledProcessError(1, ["aurora-bless"]))
+                            else:
+                                env.default_vol = choice
+                        return result
+
+                    with mock.patch.object(env, "fake_run", change_default):
+                        with self.assertRaisesRegex(UG.Stop, "Do not restart"):
+                            self._run(env, [])
+                    self.assertEqual(env.default_vol, initial if choice == "unreadable" else choice)
+                    self.assertEqual(env.events, [("stub", "update-firmware")])
+                    self.assertEqual(env.journal.read_bytes(), env.staged_journal)
+                    path = env.backup_dir / f"{CONTAINER}-state.json"
+                    state = json.loads(path.read_text())
+                    self.assertFalse(state["switched_default"])
+                    self.assertFalse(state["retired_policy"])
+                    # Return to the original selection before cancelling.
+                    env.default_vol = initial
+                    self.assertEqual(self._run(env, ["--cancel"])[0], 0)
+                    self.assertFalse(path.exists())
+                    self.assertEqual(env.events[-1], ("stub", "rollback"))
+                    self.assertFalse(any("--set-boot" in cmd for cmd in env.bless_calls))
+
+    def test_startup_change_while_saving_intent_stops_the_next_step(self):
+        for step in ("switch", "retire", "retired"):
+            with self.subTest(step=step), tempfile.TemporaryDirectory() as tmp:
+                env = FakeEnv(tmp)
+                save = UG.Upgrade.save_state
+
+                def change_default(upgrade, state):
+                    save(upgrade, state)
+                    if state.get("switched_default") and state.get("policy_action", "switch") == step:
+                        env.default_vol = "Other"
+
+                with mock.patch.object(UG.Upgrade, "save_state", change_default):
+                    with self.assertRaisesRegex(UG.Stop, "Do not restart"):
+                        self._run(env, [])
+                self.assertEqual(env.default_vol, "Other")
+                self.assertTrue(env.journal.exists())
+                state = json.loads((env.backup_dir / f"{CONTAINER}-state.json").read_text())
+                self.assertEqual(state["switched_default"], step != "switch")
+                self.assertEqual(state["retired_policy"], step == "retired")
+                self.assertEqual(env.events.count(("stub", "policy-retire")), int(step == "retired"))
+                self.assertNotIn(("stub", "rollback"), env.events)
+
+                # If the user chose the planned fallback before the installer
+                # wrote anything to NVRAM, cancellation must leave it alone.
+                env.default_vol = "Macintosh HD"
+                env.events.clear()
+                self.assertEqual(self._run(env, ["--cancel"])[0], 0)
+                self.assertEqual(env.default_vol, "Macintosh HD" if step == "switch" else "Aurora")
+                self.assertEqual(env.events.count(("stub", "rollback")), 1)
 
     def test_upgrade_multi_stub_does_not_switch_default(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -835,10 +2086,185 @@ class FlowTests(unittest.TestCase):
                 self._run(env, ["--check", "--grow-stub"])
             pt["lastlba"] = 3_000_000
             pt["partitions"].pop()
+            env.inspect_text = sample_inspect(container_mb=8192, free_mb=162)
             pt["partitions"][0]["size"] = 2_097_152
             with self.assertRaisesRegex(UG.Stop, "already spans.*larger --grow-target-mb"):
                 self._run(env, ["--check", "--grow-stub"])
             self.assertEqual(env.events, [])
+
+    def test_kernel_extent_uses_512_byte_units_for_linux_sysfs(self):
+        dev = mock.Mock(st_mode=UG.stat.S_IFBLK, st_rdev=os.makedev(8, 1))
+        with mock.patch.object(UG.os, "stat", return_value=dev), \
+                mock.patch.object(Path, "read_text", autospec=True, side_effect=["2048\n", "8192\n"]) as read:
+            self.assertEqual(UG.kernel_extent("/dev/test1"), (1 << 20, 4 << 20))
+        self.assertEqual([c.args[0] for c in read.call_args_list],
+                         [Path("/sys/dev/block/8:1/start"), Path("/sys/dev/block/8:1/size")])
+
+    def test_growth_rechecks_after_partition_publication(self):
+        for event in ("refresh", "offset", "size", "table", "flush", "power", "pending", "default", "backup"):
+            with self.subTest(event=event), tempfile.TemporaryDirectory() as tmp:
+                env, _, _ = self.cramped_stub(tmp)
+                battery = env.supply("bat", "Battery", "System").parent
+                (battery / "capacity").write_text("51\n")
+                adapter = env.supply("usb", "USB", "System", "1")
+                backup = env.backup_dir / f"{CONTAINER}-gpt-before-grow.sfdisk"
+                original = env.fake_run
+
+                def interrupt(cmd, **kw):
+                    result = original(cmd, **kw)
+                    if cmd[0] == "partx":
+                        start, size = env.extent
+                        if event == "refresh":
+                            return subprocess_result(1, "")
+                        if event == "offset":
+                            env.extent = (start - 4096, size)
+                        elif event == "size":
+                            env.extent = (start, size - 4096)
+                        elif event == "table":
+                            env.sfdisk_json["partitiontable"]["partitions"][1]["size"] += 1
+                        elif event == "power":
+                            adapter.write_text("0\n")
+                        elif event == "pending":
+                            env.journal.write_bytes(b"pending")
+                        elif event == "default":
+                            env.default_vol = "Other"
+                        elif event == "backup":
+                            backup.write_bytes(b"changed")
+                    if cmd[:2] == ["blockdev", "--flushbufs"] and event == "flush":
+                        return subprocess_result(1, "")
+                    return result
+
+                env.fake_run = interrupt
+                with self.assertRaisesRegex(UG.Stop, "partition table changed but APFS resize has not started"):
+                    self._run(env, ["--grow-stub", "--grow-target-mb", "4096"])
+                self.assertTrue(backup.exists())
+                self.assertEqual(len(env.sfdisk_writes), 1)
+                self.assertFalse(env.apfuse_calls or any("--commit" in cmd for cmd in env.stub_calls))
+
+    def test_growth_retry_when_only_the_partition_is_larger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env, _, _ = self.cramped_stub(tmp)
+            original = env.fake_run
+
+            def stop(cmd, **kw):
+                result = original(cmd, **kw)
+                if cmd[0] == "sfdisk":
+                    raise KeyboardInterrupt
+                return result
+
+            env.fake_run = stop
+            with self.assertRaises(KeyboardInterrupt):
+                self._run(env, ["--grow-stub", "--grow-target-mb", "4096"])
+            env.fake_run = original
+            saved = {p.name: p.read_bytes() for p in env.backup_dir.iterdir()}
+            for target in ("4096", "6144"):
+                with self.assertRaisesRegex(UG.Stop, "4096 MiB.*APFS reports 2384 MiB.*Keep all backups"):
+                    self._run(env, ["--check", "--grow-stub", "--grow-target-mb", target])
+            self.assertFalse(env.apfuse_calls)
+            self.assertEqual(len(env.sfdisk_writes), 1)
+            self.assertEqual({p.name: p.read_bytes() for p in env.backup_dir.iterdir()}, saved)
+
+    def test_gpt_backup_retry_after_verified_copy(self):
+        args = ["--grow-stub", "--grow-target-mb", "4096"]
+        for change in ("same", "neighbor", "short"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
+                env, disk, _ = self.cramped_stub(tmp)
+                backup = env.backup_dir / f"{CONTAINER}-gpt-before-grow.sfdisk"
+                copy = UG.Upgrade._copy_and_verify_extent
+
+                def interrupted(*a):
+                    copy(*a)
+                    raise KeyboardInterrupt
+
+                with mock.patch.object(UG.Upgrade, "_copy_and_verify_extent", interrupted):
+                    with self.assertRaises(KeyboardInterrupt):
+                        self._run(env, args)
+                self.assertEqual(backup.read_text(), env.sfdisk_dump)
+                self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+                self.assertFalse(env.sfdisk_writes or env.apfuse_calls)
+                if change == "neighbor":
+                    env.sfdisk_json["partitiontable"]["partitions"][1]["size"] += 1
+                    env.sfdisk_dump = env.sfdisk_dump.replace(" 245,", " 246,")
+                elif change == "short":
+                    backup.write_bytes(backup.read_bytes()[:20])
+                before = backup.read_bytes(), backup.stat().st_ino, backup.stat().st_mtime_ns
+                if change == "same":
+                    self.assertEqual(self._run(env, args)[0], 0)
+                    self.assertEqual(len(env.sfdisk_writes), 1)
+                else:
+                    with mock.patch.object(UG.Upgrade, "_copy_and_verify_extent") as second:
+                        with self.assertRaisesRegex(UG.Stop, "backup .*does not match"):
+                            self._run(env, args)
+                        second.assert_not_called()
+                    self.assertFalse(env.sfdisk_writes or env.apfuse_calls)
+                self.assertEqual((backup.read_bytes(), backup.stat().st_ino, backup.stat().st_mtime_ns), before)
+
+    def test_gpt_backup_sync_failure_stops_before_copy(self):
+        for target in ("file", "directory"):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
+                env, disk, _ = self.cramped_stub(tmp)
+                sync = os.fsync
+                seen = []
+
+                expected = env.backup_dir
+                if target == "file":
+                    expected = expected / f"{CONTAINER}-gpt-before-grow.sfdisk"
+
+                def fail(fd):
+                    if expected.exists() and os.path.samestat(os.fstat(fd), expected.stat()):
+                        seen.append(target)
+                        raise OSError("sync failed")
+                    return sync(fd)
+
+                with mock.patch.object(UG.os, "fsync", fail):
+                    with self.assertRaisesRegex(UG.Stop, "partition table backup"):
+                        self._run(env, ["--grow-stub", "--grow-target-mb", "4096"])
+                self.assertEqual(seen, [target])
+                self.assertEqual(disk.read_bytes(), bytes(16 << 20))
+                self.assertFalse(env.sfdisk_writes or env.apfuse_calls)
+
+    def test_changes_during_copy_stop_before_partition_update(self):
+        for event in ("unplug", "charge", "default", "journal", "record", "state", "dump", "backup"):
+            with self.subTest(event=event), tempfile.TemporaryDirectory() as tmp:
+                env, _, _ = self.cramped_stub(tmp)
+                env.chassis.write_bytes(b"laptop\0")
+                charge = env.supply("bat", "Battery", "System").parent / "capacity"
+                charge.write_text("51\n")
+                cable = env.supply("adapter", "USB", "System", "1")
+                backup = env.backup_dir / f"{CONTAINER}-gpt-before-grow.sfdisk"
+                state = env.backup_dir / f"{CONTAINER}-state.json"
+                copied = []
+                copy = UG.Upgrade._copy_and_verify_extent
+
+                def changed(*a):
+                    copy(*a)
+                    copied.append(event)
+                    if event == "unplug":
+                        cable.write_text("0\n")
+                    elif event == "charge":
+                        charge.write_text("50\n")
+                    elif event == "default":
+                        env.default_vol = "Other"
+                    elif event == "journal":
+                        env.journal.write_bytes(b"pending")
+                    elif event == "record":
+                        (Path(tmp) / f"{CONTAINER}.upgrade-state.json").write_text("pending")
+                    elif event == "state":
+                        state.write_text("pending")
+                    elif event == "dump":
+                        env.sfdisk_dump += "# changed\n"
+                    else:
+                        backup.write_text("changed")
+
+                with mock.patch.object(UG.Upgrade, "_copy_and_verify_extent", changed):
+                    with self.assertRaises(UG.Stop):
+                        self._run(env, ["--grow-stub", "--grow-target-mb", "4096"])
+                self.assertEqual(copied, [event])
+                self.assertFalse(env.sfdisk_writes or env.apfuse_calls)
+                self.assertFalse(any("--commit" in cmd for cmd in env.stub_calls))
+                self.assertFalse(any(tag == "bless-set" for tag, _ in env.events))
+                if event == "state":
+                    self.assertEqual(state.read_text(), "pending")
 
     def test_layout_drift_before_and_after_copy_stops_gpt_write(self):
         for change_at in (2, 3):
@@ -877,6 +2303,16 @@ class FlowTests(unittest.TestCase):
                 self.assertEqual(disk.read_bytes(), bytes(16 << 20))
                 self.assertEqual(env.sfdisk_writes, [])
 
+    def test_failed_stage_after_growth_reports_retained_layout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env, _, _ = self.cramped_stub(tmp)
+            env.stub_rcs["update-firmware"] = 1
+            with self.assertRaisesRegex(UG.Stop, "new partition layout remain in place"):
+                self._run(env, ["--grow-stub", "--grow-target-mb", "4096"])
+            self.assertEqual(len(env.sfdisk_writes), 1)
+            self.assertTrue(env.backup_dir.exists())
+            self.assertFalse(any(tag == "bless-set" for tag, _ in env.events))
+
     def test_cramped_stub_refuses_without_grow_flag_and_relocates_with_grow_flag(self):
         with tempfile.TemporaryDirectory() as tmp:
             env, disk_img, stub_node = self.cramped_stub(tmp)
@@ -891,6 +2327,9 @@ class FlowTests(unittest.TestCase):
             rc, text = self._run(env, ["--check", "--grow-stub", "--grow-target-mb", "4096"])
             self.assertEqual(rc, 0)
             self.assertIn("Grow plan        relocate-and-grow", text)
+            self.assertIn("skipped the restore image and its paired Recovery image", text)
+            self.assertIn("larger container and new partition layout stay in place", text)
+            self.assertFalse(any(c[1] == "update-firmware" for c in env.stub_calls))
             self.assertEqual(env.sfdisk_writes, [])
 
             # Full upgrade with --grow-stub: copies verbatim + verifies SHA, updates only stub's start/size,
@@ -915,6 +2354,7 @@ class FlowTests(unittest.TestCase):
             )
             self.assertIn("Create the new macOS 27.2 LocalPolicy", text)
             self.assertIn("System Fallback Recovery", text)
+            self.assertIn("checks the restore image after growth", text)
 
 
 if __name__ == "__main__":

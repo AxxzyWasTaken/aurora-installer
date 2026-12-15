@@ -367,8 +367,7 @@
         let chip = policy.chipMinimum[String(hardware.chipID)],
         let device = policy.devices[String(deviceIdentifier.dropFirst(6))]
       else { throw NativeFirmwareSelectionError.unsupportedDevice }
-      let minimum =
-        try NativeInspectionPolicy.Version.atLeast(chip, device.minimum) ? chip : device.minimum
+      let minimum = try policy.hardwareMinimum(chip: chip, device: device)
       let model = String(deviceIdentifier.dropFirst(6))
       return try policy.firmware.filter {
         try NativeInspectionPolicy.Version.atLeast($0.version, minimum)

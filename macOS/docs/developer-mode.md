@@ -2,6 +2,20 @@
 
 Developer mode shows options that regular users never need. Press **Command-D** in the installer window (or choose **Installation > Developer Mode**) to turn it on. Press Command-D again, or click **Turn Off** on the badge at the top of the window, to turn it off.
 
+## Choose a profile and channel at launch
+
+Start the installer app from Terminal with the distribution and desktop you want to review.
+
+```sh
+open -a "Aurora Installer" --args --profile nixos-gnome --channel nightly
+```
+
+Use the app executable for scripts that need the exit status. Quit a running copy first. The separate AuroraInstallerCLI utility handles offline tasks.
+
+* `--profile` accepts a public profile ID offered by this build, such as `nixos-kde`, `fedora-gnome` or `arch-minimal`. The app loads its bundled release descriptor. The signed catalog still determines which payload this Mac can install.
+* `--channel` accepts `stable`, `beta`, `nightly` or `edge`. The catalog names `rc` and `testing` also select Beta and Nightly. Omit this option to keep automatic channel selection for the profile.
+* Both options accept a space or an equals sign. Missing values, unsupported choices and repeated options stop the launch. The chooser and channel menu remain available for reviewing and changing the initial selection. Installation still requires confirmation.
+
 ## What it shows
 
 | Option | Regular | Developer mode |
@@ -23,9 +37,9 @@ Developer mode shows options that regular users never need. Press **Command-D** 
 
 ## macOS stub override
 
-The default stub is the one the sealed firmware policy chooses for this Mac. Developer mode's **Installation > macOS Stub** menu lists every stub an override may name on this Mac, listed for this board or not (`NativeStubOverride.candidates`, which uses `bypassCandidates`, filled into `DeveloperMode.shared.stubOverrideCandidates` when Developer mode turns on; the menu is hidden when there are fewer than two). `DeveloperMode.shared.stubOverride` is the pick, always `nil` outside Developer mode. Picking one starts the plan again.
+The default stub is the one the sealed firmware policy chooses for this Mac. In Developer mode, **Developer setup** lets you choose the qualified default, Edge, or a custom macOS version or build (`DeveloperMode.shared.stubOverride` is the pick, always `nil` outside Developer mode). Stub selection lives in Developer setup only and is not duplicated in the **Installation** menu.
 
-`--stub-version VERSION-OR-BUILD` (or `--stub-version=...`) on the command line sets the same override and works whether or not Developer mode is on. It wins over the menu. There is no environment variable.
+`--stub-version VERSION-OR-BUILD` (or `--stub-version=...`) on the command line sets the same override and works whether or not Developer mode is on. It wins over Developer setup. `--stage1 PATH` (or `--stage1=PATH`) supplies a local Mach-O Aura Stage 1 binary, `--stage2 PATH` (or `--stage2=PATH`) supplies a local Aura Stage 2 binary written to the board's ESP `stage2Path`, and `--proxy-marker` / `--stub-name NAME` set Developer install options. There is no environment variable.
 
 The override is a bypass of the qualified default, not a second allow-list: it may name any stub the sealed policy knows, whether or not that entry lists this board (for example `--stub-version 26B123` on an M2 MacBook Air, whose qualified default is 13.5). Only the checks that keep the Mac startable stay: the stub must be at or above the chip's and board's minimum, the Mac must meet the entry's boot firmware, macOS and Recovery minimums (otherwise it is asked to update macOS, as for the default), the restore image must carry this board's identity, and a pinned image must match its size and manifest digest. The release's `supported_fw` list does not hold an override back. When the policy doesn't list the stub for this board, the warning line says so: `macOS stub override: 27.2 (26B123) instead of the default 13.5 (22G74); this stub is not qualified for this Mac, use it at your own risk`.
 

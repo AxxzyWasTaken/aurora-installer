@@ -12,7 +12,7 @@
     let archive: IPSWArchive
     var entries: [Entry]
     let icon: IPSWArchiveMember
-    let stage1: Data
+    var stage1: Data
     /// aura's Mach-O boot object for `stage1`, enrolled instead of it. Every
     /// plan that installs a new Stage 1 has one.
     var stage1MachO: Data? = nil
@@ -23,6 +23,8 @@
     /// aura's secure-flavour Stage 1 object, which holds a key block, when the
     /// payload ships one. Recovery enrolls it for the owner's own key.
     var secureStage1MachO: Data? = nil
+    /// Developer mode's local custom Aura Stage 2 binary written at `stage2Path`.
+    var customStage2Data: Data? = nil
     let windowMilliseconds: UInt32
     let firmware: String
     let usesLegacyStage1: Bool
@@ -111,6 +113,45 @@
         executeWindow: boot.executeWindow, expandedStage1Bytes: boot.expandedStage1Bytes,
         secureStage1MachO: secureMachO, windowMilliseconds: boot.windowMilliseconds,
         firmware: firmware, usesLegacyStage1: legacy)
+    }
+
+    /// Developer mode's custom Mach-O Stage 1 in place of the release's. It
+    /// gets the fill and Mach-O checks `NativeBootChain.admit` gives the
+    /// bundled object, so the preflight refuses a bad one before any disk change.
+    ///
+    /// The release's secure-flavour object goes too, with its ESP file, which
+    /// Recovery would otherwise put in its payload: it carries the bundled
+    /// Stage 1, so an owner-key setup would enroll that instead of the one the
+    /// developer chose. Recovery then gives the owner's key only to a custom
+    /// object with its own key block, and refuses that choice otherwise.
+    mutating func useCustomStage1(_ object: Data) throws {
+      guard !usesLegacyStage1 else { throw NativeBootChainError.invalidStage1 }
+      let raw = try MachOBootObject.extractRaw(object)
+      let expanded = try NativeBootChain.checkStage1Object(
+        object, raw: raw, path: stage2Path, windowMilliseconds: windowMilliseconds,
+        executeWindow: executeWindow)
+      stage1 = raw
+      stage1MachO = object
+      expandedStage1Bytes = expanded
+      secureStage1MachO = nil
+      let secure = String(NativeBootChain.secureStage1MachO.dropFirst(4))
+      entries.removeAll {
+        $0.member.name == NativeBootChain.secureStage1MachO || $0.path == secure
+      }
+    }
+
+    /// Developer mode's custom Aura Stage 2 binary in place of the release's
+    /// `stage2Path` ESP file.
+    mutating func useCustomStage2(_ data: Data) throws {
+      guard !data.isEmpty, UInt64(data.count) <= MachOBootObject.maximumCustomStage2Bytes else {
+        throw NativeBootChainError.missingConfinedStage2
+      }
+      if executeWindow, UInt64(data.count) > ExecuteWindow.auraSlot {
+        throw NativeBootChainError.confinedStage2TooLarge
+      }
+      let targetPath = stage2Path
+      entries.removeAll { $0.path == targetPath }
+      customStage2Data = data
     }
 
     static func safeFATPath(_ path: String) -> Bool {
@@ -241,12 +282,21 @@
       let archive = try await IPSWArchive.open(
         NativePayloadRangeReader(package.payloadURL, owner: owner))
       guard
-        let plan = try await NativeESPPayloadPlan.make(
+        var plan = try await NativeESPPayloadPlan.make(
           metadata: metadata, archive: archive,
           device: package.deviceIdentifier,
           firmware: firmware.version.components(separatedBy: " ")[0],
           executeWindow: AuraStage1Format.usesExecuteWindow(chipID: facts.hardware.chipID))
       else { return nil }
+      if let customURL = package.customStage1URL {
+        try plan.useCustomStage1(tree.read(customURL.lastPathComponent, maximum: 64 << 20))
+      }
+      if let customStage2URL = package.customStage2URL {
+        try plan.useCustomStage2(
+          tree.read(
+            customStage2URL.lastPathComponent,
+            maximum: Int(MachOBootObject.maximumCustomStage2Bytes)))
+      }
       return NativeESPFilesExecution(
         package: package, approved: approved, plan: plan,
         owner: owner, environment: environment, disks: disks)
@@ -365,7 +415,7 @@
       // Keep the ESP layout written in every Developer boot mode (including
       // proxy-only) so NativeRecoveryInstallation and Recovery's manifest stay
       // consistent with Stage 1's stage2Path while aura-proxy opens the proxy.
-      let entries: [Entry]
+      var entries: [Entry]
       if plan.entries.count <= 1 {
         var single = [Entry]()
         for entry in plan.entries {
@@ -430,6 +480,24 @@
           guard let entry else { throw NativeStubFileError.writeFailed }
           return entry
         }
+      }
+      if let customStage2 = plan.customStage2Data {
+        let receiptName = "native-esp-custom-stage2"
+        let identity: NativeStubFileIdentity
+        if try file.containsEvidence(receiptName) {
+          identity = try JSONDecoder().decode(
+            NativeStubFileIdentity.self, from: file.readEvidence(receiptName))
+          guard identity.bytes == customStage2.count,
+            try espStore.identity(plan.stage2Path, maximum: customStage2.count) == identity
+          else { throw NativeHandoffValidationError.changedContent }
+        } else {
+          identity = try await espStore.data(customStage2, at: plan.stage2Path)
+          try file.publishEvidence(Self.encode(identity), identifier: receiptName)
+        }
+        entries.append(
+          Entry(
+            member: MachOBootObject.customStage2FileName, path: plan.stage2Path,
+            identity: identity))
       }
       var proxyMarkerIdentity: NativeStubFileIdentity?
       if package.developerInstallMode?.writesAuraProxyMarker == true {

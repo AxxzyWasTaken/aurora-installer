@@ -437,14 +437,18 @@
             }
           } else {
             let baseIndex = installed.count
-            let tasks: [(offset: Int, index: Int, operation: NativeStubFilePlan.Copy, member: IPSWArchiveMember, relative: String, store: NativeStubFileStore)] =
-              run.enumerated().map { offset, op in
-                (
-                  offset: offset, index: baseIndex + offset, operation: op,
-                  member: members[op.member]!, relative: fullPath(op.role, op.path),
-                  store: immutableStores[op.role]!
-                )
-              }
+            let tasks:
+              [(
+                offset: Int, index: Int, operation: NativeStubFilePlan.Copy,
+                member: IPSWArchiveMember, relative: String, store: NativeStubFileStore
+              )] =
+                run.enumerated().map { offset, op in
+                  (
+                    offset: offset, index: baseIndex + offset, operation: op,
+                    member: members[op.member]!, relative: fullPath(op.role, op.path),
+                    store: immutableStores[op.role]!
+                  )
+                }
             let maxConcurrency = 6
             let batchResults = try await withThrowingTaskGroup(of: (Int, Installed).self) { group in
               var next = 0

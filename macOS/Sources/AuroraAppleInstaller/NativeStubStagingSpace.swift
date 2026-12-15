@@ -230,7 +230,8 @@
       if count >= 65_536 {
         let first = offset / size
         let last = (offset + count - 1) / size
-        if count <= 2 * size, (first...last).allSatisfy({ windows[$0] != nil || pending[$0] != nil })
+        if count <= 2 * size,
+          (first...last).allSatisfy({ windows[$0] != nil || pending[$0] != nil })
         {
           var bytes = Data()
           bytes.reserveCapacity(count)

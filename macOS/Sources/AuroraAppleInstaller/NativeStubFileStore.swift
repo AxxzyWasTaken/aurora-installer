@@ -130,7 +130,8 @@
         var hash = SHA256()
         let total = Int(info.st_size)
         let chunkSize = min(4 << 20, total)
-        let scratch = UnsafeMutableRawPointer.allocate(byteCount: max(1, chunkSize), alignment: 4096)
+        let scratch = UnsafeMutableRawPointer.allocate(
+          byteCount: max(1, chunkSize), alignment: 4096)
         defer { scratch.deallocate() }
         var offset = 0
         while offset < total {
@@ -171,7 +172,8 @@
       return try await publish(path, bytes: expected.bytes, mode: 0o600) { writer in
         var digest = SHA256()
         let chunkSize = min(4 << 20, expected.bytes)
-        let scratch = UnsafeMutableRawPointer.allocate(byteCount: max(1, chunkSize), alignment: 4096)
+        let scratch = UnsafeMutableRawPointer.allocate(
+          byteCount: max(1, chunkSize), alignment: 4096)
         defer { scratch.deallocate() }
         var offset = 0
         while offset < expected.bytes {

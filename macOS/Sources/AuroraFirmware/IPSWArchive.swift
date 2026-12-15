@@ -605,7 +605,8 @@ public struct IPSWArchive: Sendable {
         if count > 0 {
           owned = false
           let output = Data(
-            bytesNoCopy: raw, count: count, deallocator: .custom { pointer, _ in pointer.deallocate() })
+            bytesNoCopy: raw, count: count,
+            deallocator: .custom { pointer, _ in pointer.deallocate() })
           try await emit(output)
         }
         if status == Z_STREAM_END {

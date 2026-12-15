@@ -126,20 +126,23 @@
       }
 
       let data = try volume(dataUUID)
-      try mutate({ _ in ["apfs", "changeVolumeRole", data.identifier, "D"] }) { before, after in
+      try mutate { _ in
+        ["apfs", "changeVolumeRole", data.identifier, "D"]
+      } admit: { before, after in
         try replacing(before, after, uuid: dataUUID, name: label, roles: ["Data"])
       }
-      try mutate({ _ in ["rename", try volume(dataUUID).identifier, label + " - Data"] }) {
-        before, after in
+      try mutate { _ in
+        ["rename", try volume(dataUUID).identifier, label + " - Data"]
+      } admit: { before, after in
         try replacing(before, after, uuid: dataUUID, name: label + " - Data", roles: ["Data"])
       }
-      try mutate({ before in
+      try mutate { before in
         let reference = try platform.containerReference(target, before)
         return [
           "apfs", "addVolume", reference, "apfs", label, "-role", "S", "-groupWith",
           try volume(dataUUID).identifier,
         ]
-      }) { before, after in
+      } admit: { before, after in
         let added = after.volumes.filter { item in !before.volumes.contains { $0.uuid == item.uuid }
         }
         guard added.count == 1, let system = added.first, system.roles == ["System"],
@@ -160,10 +163,10 @@
       }
       for (role, short) in [("Preboot", "B"), ("Recovery", "R")] {
         if try container(current).volumes.contains(where: { $0.roles == [role] }) { continue }
-        try mutate({ before in
+        try mutate { before in
           let reference = try platform.containerReference(target, before)
           return ["apfs", "addVolume", reference, "apfs", role, "-role", short]
-        }) { before, after in
+        } admit: { before, after in
           let added = after.volumes.filter { item in
             !before.volumes.contains { $0.uuid == item.uuid }
           }

@@ -218,7 +218,8 @@ func decompressStorage(_ storage: [Data]) throws -> Data {
         let expected = min(65536, size - index * 65536)
         do {
           slots.store(
-            .success(try decompressAPFSBlock(immutableBlocks[index], kind: kind, expected: expected)),
+            .success(
+              try decompressAPFSBlock(immutableBlocks[index], kind: kind, expected: expected)),
             at: index)
         } catch {
           slots.store(.failure(error), at: index)

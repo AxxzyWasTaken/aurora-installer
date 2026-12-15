@@ -20,7 +20,8 @@ private struct SegmentDecodeItem: Sendable {
 }
 
 private func decodeSegment(_ item: SegmentDecodeItem) throws -> Data {
-  let material = derive(item.clusterKey, info: indexedInfo("AEA_SK", item.description.index), size: 80)
+  let material = derive(
+    item.clusterKey, info: indexedInfo("AEA_SK", item.description.index), size: 80)
   try authenticate(material, data: item.data, expected: item.description.mac)
   var plain = try ctr(material, data: item.data)
   if item.description.size != item.description.plainSize {

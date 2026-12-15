@@ -405,8 +405,9 @@
         let existing = openat(parent, leaf, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         guard existing >= 0 else { throw NativeStubFileError.unsafeFile }
         defer { close(existing) }
-        guard try NativeStubFileStore.identity(existing, owner: owner, maximum: data.count)
-          == expected
+        guard
+          try NativeStubFileStore.identity(existing, owner: owner, maximum: data.count)
+            == expected
         else { throw NativeStubFileError.changedFile }
       }
     }

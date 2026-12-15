@@ -409,12 +409,15 @@ def assemble_uefi_only(bundle, output):
     # fallback. Check the tree in the selected file, even when both exist.
     import supported_models
     supported = set(supported_models.load()[0])
+    required_execute_window = {'j700', *BOARD_STAGE2_REQUIRED}
     for device_class, member in stage2_members.items():
         board = device_class.removesuffix('ap')
         dedicated = files.get(f'esp/m1n1/boot-ctxr-{board}.bin')
-        if dedicated is None and 'apple,' + board not in supported:
+        if dedicated is None and board not in required_execute_window and 'apple,' + board not in supported:
             continue
         chip = board_chip(files[member], board)
+        if board in required_execute_window and not uses_macho(chip):
+            raise ValueError('Stage 2 does not name an execute-window chip for ' + board)
         selected = dedicated or files.get('esp/m1n1/boot-ctxr.bin')
         if uses_macho(chip) and (not selected or board_chip(selected, board) != chip):
             raise ValueError('confined Stage 2 does not match ' + board)

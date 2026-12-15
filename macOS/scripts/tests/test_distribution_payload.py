@@ -219,6 +219,63 @@ class DistributionPayloadTests(unittest.TestCase):
         (directory / 'boot-ctxr-j713.bin').write_bytes(device_tree(['apple,j713', 'apple,t6040']))
         self.assert_uefi_refused()
 
+    def test_uefi_preview_rejects_missing_or_older_chip_on_required_execute_window_boards(self):
+        self.uefi_boot_files()
+        directory = self.bundle / 'esp/m1n1'
+        manifest_path = self.bundle / 'stage2.json'
+        original_manifest = manifest_path.read_text()
+        shared = directory / 'boot-ctxr.bin'
+        original_shared = shared.read_bytes()
+
+        # Required execute-window boards (J700 via shared fallback, and J713
+        # via dedicated or shared lookup): with or without the shared confined
+        # file, a missing or older chip compatible must be refused before
+        # checking the selected confined file.
+        for board, use_j700_dedicated in (('j700', False), ('j713', True)):
+            stage2 = directory / f'boot-{board}.bin'
+            original_stage2 = stage2.read_bytes()
+            dedicated_board = directory / f'boot-ctxr-{board}.bin'
+            original_dedicated_board = dedicated_board.read_bytes() if dedicated_board.exists() else None
+            j700_dedicated = directory / 'boot-ctxr-j700.bin'
+            if use_j700_dedicated:
+                j700_dedicated.write_bytes((directory / 'boot-j700.bin').read_bytes())
+                dedicated_board.unlink()
+            for compatibles in (
+                ['apple,' + board, 'apple,arm-platform'],
+                ['apple,' + board, 'apple,t8103', 'apple,arm-platform'],
+            ):
+                for keep_shared in (False, True):
+                    with self.subTest(board=board, compatibles=compatibles, keep_shared=keep_shared):
+                        stage2.write_bytes(
+                            f'dedicated-stage-two-fixture-{board}'.encode() + device_tree(compatibles)
+                        )
+                        manifest = json.loads(original_manifest)
+                        manifest['boards'][board + 'ap'].update(
+                            bytes=stage2.stat().st_size, sha256=payload.digest(stage2)
+                        )
+                        manifest_path.write_text(json.dumps(manifest))
+                        if keep_shared:
+                            shared.write_bytes(original_shared)
+                        else:
+                            shared.unlink(missing_ok=True)
+                        output = self.root / 'preview'
+                        with self.assertRaisesRegex(ValueError, f'execute-window chip for {board}'):
+                            payload.assemble_uefi_only(self.bundle, output)
+                        self.assertFalse(output.exists())
+            stage2.write_bytes(original_stage2)
+            shared.write_bytes(original_shared)
+            j700_dedicated.unlink(missing_ok=True)
+            if original_dedicated_board is not None:
+                dedicated_board.write_bytes(original_dedicated_board)
+            manifest_path.write_text(original_manifest)
+
+        # A supported pre-M4 board in stage2.json is not required to carry an execute-window chip.
+        self.write_neo_stage_two(boards=M4_OR_LATER + ('j71', 'j274', 'j999'))
+        self.uefi_boot_files()
+        output = self.root / 'preview-with-m1'
+        payload.assemble_uefi_only(self.bundle, output)
+        self.assertTrue((output / 'preview.json').is_file())
+
     def test_uefi_preview_keeps_output_outside_the_source(self):
         self.uefi_boot_files()
         alias = self.root / 'esp-link'

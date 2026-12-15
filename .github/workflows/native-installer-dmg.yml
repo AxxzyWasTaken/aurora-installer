@@ -12,11 +12,11 @@ on:
         required: true
       version:
         description: Installer marketing version
-        default: '0.1.0'
+        default: '0.2.0'
         required: true
       release-tag:
         description: Immutable installer release tag (vX.Y.Z, vX.Y.Z-rc.N, or vX.Y.Z-alpha.N)
-        default: 'v0.1.0-alpha.4'
+        default: 'v0.2.0-alpha.1'
         required: true
       stable-release-tag:
         description: Published installer tag for the signed Stable catalogs to use as the app default
@@ -26,6 +26,17 @@ on:
         description: Publish a GitHub release after building; disable for a signed local rebuild
         type: boolean
         default: true
+        required: true
+      flavour:
+        description: Installer flavour (aurora = all distributions; omarchy = Omarchy only). Not aurora needs publish-release false
+        type: choice
+        options: [aurora, omarchy]
+        default: aurora
+        required: true
+      playground:
+        description: Play build that starts in simulation, with a Use Real Disk toggle; CI artifact only, publish-release must be false
+        type: boolean
+        default: false
         required: true
 permissions:
   contents: read
@@ -44,7 +55,11 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
       XCODEBUILDMCP_SENTRY_DISABLED: 'true'
       AURORA_DEVELOPER_BUILD: ${{ inputs.test-local-payloads && '1' || '0' }}
+      # The release scripts need a published catalog for every enabled profile;
+      # Omarchy has none yet. The Aurora flavour offers Omarchy from its own config.
       AURORA_ENABLE_OMARCHY: '0'
+      AURORA_FLAVOUR: ${{ inputs.flavour }}
+      AURORA_PLAYGROUND: ${{ inputs.playground && '1' || '0' }}
       AURORA_LOCAL_PAYLOAD_TEST_BUILD: ${{ inputs.test-local-payloads && '1' || '0' }}
       AURORA_SIGNING_KEYCHAIN_TIMEOUT: '5400'
     defaults:
@@ -63,10 +78,16 @@ jobs:
           STABLE_RELEASE_TAG: ${{ inputs.stable-release-tag }}
           LOCAL_PAYLOAD_TEST: ${{ inputs.test-local-payloads }}
           PUBLISH_RELEASE: ${{ inputs.publish-release }}
+          FLAVOUR: ${{ inputs.flavour }}
+          PLAYGROUND: ${{ inputs.playground }}
         run: |
           set -euo pipefail
           if [[ $LOCAL_PAYLOAD_TEST == true && $PUBLISH_RELEASE == true ]]; then
             echo 'Local payload test builds are CI artifacts only and cannot be published.' >&2
+            exit 1
+          fi
+          if [[ (${PLAYGROUND:-false} == true || ${FLAVOUR:-aurora} != aurora) && $PUBLISH_RELEASE == true ]]; then
+            echo 'Play builds and non-Aurora flavours are CI artifacts only and cannot be published.' >&2
             exit 1
           fi
           [[ $PROFILES_REVISION =~ ^[0-9a-f]{40}$ ]]
@@ -338,7 +359,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   release:
-    if: inputs.publish-release && !inputs.test-local-payloads
+    if: inputs.publish-release && !inputs.test-local-payloads && !inputs.playground && inputs.flavour == 'aurora'
     needs: build
     runs-on: ubuntu-24.04
     permissions:

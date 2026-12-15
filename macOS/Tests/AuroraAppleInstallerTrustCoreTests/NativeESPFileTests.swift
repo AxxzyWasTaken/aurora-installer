@@ -434,7 +434,7 @@
     func testCustomStage2ReplacesTheBundledStage2AndRecordsItsReceipt() async throws {
       let custom = Data("custom-aura-stage2-binary".utf8)
       let fixture = try await Fixture(customStage2: custom)
-      defer { try? FileManager.default.removeItem(at: fixture.images.base.root) }
+      defer { try? FileManager.default.removeItem(at: fixture.images.base.directory) }
       try await fixture.prepare()
       let stage2URL = fixture.esp.appendingPathComponent(fixture.plan.stage2Path)
       XCTAssertEqual(try Data(contentsOf: stage2URL), custom)

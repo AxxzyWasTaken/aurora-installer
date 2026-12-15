@@ -9,6 +9,7 @@ sudo aurora-restore apply 27.2.1          # prepare it (typed confirmation)
 sudo aurora-restore plan 27.2.1 --replace # give macOS Aurora's Linux space instead
 sudo aurora-restore cancel                # remove a prepared request
 aurora-restore dfu-help                   # restore from a second computer (erases everything)
+sudo aurora-restore media 27.2.1 --device /dev/sda  # write a bootable macOS installer USB disk
 ```
 
 ## Why it works this way
@@ -40,8 +41,12 @@ One run, J700AP, system firmware 27.2, encrypted btrfs root, macOS removed befor
 
 Not run on a Mac: `--replace`, `--unattended`, `cancel --regrow`, the fixed script from start to end, Apple's installer started from the installation's own Recovery, and setup without an iPhone or Apple ID.
 
+## Installer USB disk (`media`)
+
+`media` writes what `createinstallmedia` writes on a Mac: GPT, a 200 MiB EFI partition and an HFS+ volume with the Install macOS app from `InstallAssistant.pkg`'s Payload, its `SharedSupport.dmg` (streamed from Apple, SHA-1 from the package's checked table of contents, read back after writing), `/.IAPhysicalMedia`, the update's boot plists and a blessed `System/Library/CoreServices`. Started from Startup Options on the target Mac, the USB disk boots into recoveryOS and launches the macOS installer (a full macOS installer, not a firmware-only mode). Only a USB whole disk with nothing mounted or in use is accepted, after a typed confirmation. Needs `mkfs.hfsplus` (hfsplus-tools/hfsprogs), `mkfs.vfat` and the kernel's hfsplus. User steps: [firmware-update-usb.md](../../macOS/docs/firmware-update-usb.md).
+
 ## Development
 
-`make check` (unprivileged; needs `sfdisk` and `unshare` for the Recovery-script tests, which run `restore.sh` in a user and mount namespace against stand-ins for `diskutil`, `curl` and `installer`). `sudo make image-test DIR=<scratch> LOGS=<dir>` runs the real `plan`/`apply`/`cancel`/`apply --replace` on a loop device with 4096-byte sectors, synthetic Apple containers and a 100 GiB sparse btrfs root. It reads Apple's catalog, so it needs the network. A fourth argument `crypt` (`image-test.sh <scratch> <logs> <version> crypt`) runs it with the root on LUKS2 and stands in for each restart by closing and reopening the volume.
+`sudo make media-test` writes installer media from a synthetic package to a 1 GiB loop device and checks it (layout, files, bless, `fsck.hfsplus`); `HFSPLUS_BIN=<dir>` if `mkfs.hfsplus` isn't on PATH. `make check` (unprivileged; needs `sfdisk` and `unshare` for the Recovery-script tests, which run `restore.sh` in a user and mount namespace against stand-ins for `diskutil`, `curl` and `installer`). `sudo make image-test DIR=<scratch> LOGS=<dir>` runs the real `plan`/`apply`/`cancel`/`apply --replace` on a loop device with 4096-byte sectors, synthetic Apple containers and a 100 GiB sparse btrfs root. It reads Apple's catalog, so it needs the network. A fourth argument `crypt` (`image-test.sh <scratch> <logs> <version> crypt`) runs it with the root on LUKS2 and stands in for each restart by closing and reopening the volume.
 
 `make install DESTDIR=... PREFIX=/usr` installs the tool with `apple_remote.py` (range reads: HTTP, xar, UDIF, GPT, HFS+), WHOLE-DISK's disk rules (`aurora_whole_disk.py`) and `apfs_ro.py`. `make install PRODUCT=<name>` also writes the one-line `product` file that makes the messages and the confirmation phrase say that name instead of Aurora (see [aurora-whole-disk](../whole-disk/README.md)). Runtime: Python 3, util-linux (`sfdisk`, `partx`, `findmnt`, `lsblk`, `blockdev`), btrfs-progs, and `cryptsetup` when shrinking a LUKS2 root (which must have a single, dynamically sized encrypted segment).

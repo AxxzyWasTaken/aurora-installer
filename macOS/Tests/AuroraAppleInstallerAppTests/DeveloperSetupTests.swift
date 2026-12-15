@@ -8,6 +8,10 @@
 
   @MainActor
   final class DeveloperSetupTests: XCTestCase {
+    // When Edge and the default coincide, the menu omits the duplicate row.
+    // Exercise a distinct Edge choice independently of the current board policy.
+    private let edgeOption = DeveloperStubOption(request: "27.3", note: "Edge", isDefault: false)
+
     private func request(
       _ stub: DeveloperStubOption, custom: String = "", mode: DeveloperBootMode = .chainload,
       stage1: String = "", stage2: String = ""
@@ -20,8 +24,7 @@
     func testTheSelectorMatchesEachBoardsRealPolicyAndNeverOffersUnsupportedStubs() {
       // Simulated MacBook Neo (apple,j700): minimum 26.6, never offers 13.5, 6.0 GB stub.
       let neo = SimulatedDeveloperSetup()
-      XCTAssertEqual(
-        neo.stubOptions.map(\.title), ["26.6.2 (Qualified Default)", "27.2 (Edge)", "Custom"])
+      XCTAssertEqual(neo.stubOptions.map(\.title), ["27.2 (Qualified Default)", "Custom"])
       XCTAssertFalse(neo.stubOptions.contains { $0.request == "13.5" })
       XCTAssertEqual(neo.stubOptions.filter(\.isDefault).count, 1)
       XCTAssertEqual(neo.defaultStubSize, "6.0 GB")
@@ -43,15 +46,14 @@
 
       // Live backend also uses the board policy when given a board id, and ends in Custom.
       let liveNeo = LiveDeveloperSetup(deviceIdentifier: "apple,j700")
-      XCTAssertEqual(
-        liveNeo.stubOptions.map(\.title), ["26.6.2 (Qualified Default)", "27.2 (Edge)", "Custom"])
+      XCTAssertEqual(liveNeo.stubOptions.map(\.title), ["27.2 (Qualified Default)", "Custom"])
       XCTAssertEqual(LiveDeveloperSetup().stubOptions.last, DeveloperStubOption.custom)
     }
 
     func testTheDefaultStubAsksForNoOverrideAndCustomAsksForWhatWasTyped() {
       let options = SimulatedDeveloperSetup().stubOptions
       XCTAssertNil(request(options[0]).requestedStub)
-      XCTAssertEqual(request(options[1]).requestedStub, "27.2")
+      XCTAssertEqual(request(edgeOption).requestedStub, "27.3")
       XCTAssertEqual(request(.custom, custom: " 24D60 ").requestedStub, "24D60")
       XCTAssertNil(request(.custom, custom: "  ").requestedStub)
     }
@@ -60,7 +62,7 @@
       let options = SimulatedDeveloperSetup().stubOptions
       XCTAssertEqual(request(options[0]).commandLine, "--chainload")
       XCTAssertEqual(
-        request(options[1], mode: .chainload).commandLine, "--stub-version 27.2 --chainload")
+        request(edgeOption, mode: .chainload).commandLine, "--stub-version 27.3 --chainload")
       XCTAssertEqual(
         request(.custom, custom: "26.6", mode: .install).commandLine,
         "--stub-version 26.6 --proxy-marker")
@@ -91,18 +93,18 @@
     }
 
     func testTheSimulatedCheckRefusesCautionsAndAsksForTheTick() async {
-      // Simulated MacBook Neo (apple,j700): minimum 26.6, qualified default 26.6.2.
+      // Simulated MacBook Neo (apple,j700): minimum 26.6, qualified default 27.2.
       let backend = SimulatedDeveloperSetup()
       let options = backend.stubOptions
       let qualified = await backend.check(request(options[0]))
       XCTAssertEqual(qualified, DeveloperStubCheck(refusal: nil, caution: nil, needsConfirm: false))
-      let edge = await backend.check(request(options[1]))
+      let edge = await backend.check(request(edgeOption))
       XCTAssertEqual(edge, DeveloperStubCheck(refusal: nil, caution: nil, needsConfirm: true))
       for tooOld in ["13.5", "15.0", "26.0"] {
         let refused = await backend.check(request(.custom, custom: tooOld))
         XCTAssertEqual(refused.refusal, PlainLanguage.developerStubRefusal(tooOld), tooOld)
       }
-      // 26.6 meets Neo's floor but is below qualified default 26.6.2: caution, not refusal.
+      // 26.6 meets Neo's floor but is below qualified default 27.2: caution, not refusal.
       let caution = await backend.check(request(.custom, custom: "26.6"))
       XCTAssertNil(caution.refusal)
       XCTAssertEqual(caution.caution, PlainLanguage.developerStubCaution)
@@ -151,7 +153,7 @@
 
     func testEdgeAndCustomWaitForTheTick() async {
       let backend = SimulatedDeveloperSetup()
-      for pick in [request(backend.stubOptions[1]), request(.custom, custom: "26.6")] {
+      for pick in [request(edgeOption), request(.custom, custom: "26.6")] {
         var gate = DeveloperStubGate()
         // Pending: the provisional check already asks for the tick.
         XCTAssertEqual(gate.blockedReason(for: pick), PlainLanguage.developerStubConfirmReason)
@@ -166,7 +168,7 @@
     }
 
     func testATickedPickStillWaitsForItsCheck() {
-      let pick = request(SimulatedDeveloperSetup().stubOptions[1])
+      let pick = request(edgeOption)
       var gate = DeveloperStubGate()
       gate.confirm(true, for: pick)
       XCTAssertEqual(gate.blockedReason(for: pick), PlainLanguage.developerStubChecking)
@@ -184,7 +186,7 @@
 
     func testANewPickDropsTheTickAndTheOldCheck() async {
       let backend = SimulatedDeveloperSetup()
-      let edge = request(backend.stubOptions[1])
+      let edge = request(edgeOption)
       var gate = DeveloperStubGate()
       let checked = await backend.check(edge)
       gate.record(checked, for: edge)

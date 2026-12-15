@@ -94,6 +94,8 @@
       }
       var outputs = [String: Data]()
       var sources = [String: String]()
+      let usesPreparedCamera =
+        peripherals?.sourceURL?.absoluteString == plan.source.sourceURL.absoluteString
       var lsci: Data?
       if usesPreparedPeripherals {
         guard let peripherals else { throw NativeFirmwareInputFailure.invalidSource }
@@ -115,6 +117,11 @@
           guard data.count == record.bytes, NativeStubFileStore.hash(data) == record.sha256 else {
             throw NativeFirmwareInputFailure.invalidSource
           }
+          // Exclude every setfile from a different image, including
+          // optional ones that Recovery may not supply.
+          if !usesPreparedCamera && record.role == "camera" {
+            continue
+          }
           if name == "fallback/lsci.bin" {
             lsci = data
           } else {
@@ -122,8 +129,7 @@
             sources[name] = "peripherals:neo-v1"
           }
         }
-        guard NeoFirmwareConversions.requiredCameraNames.isSubset(of: Set(outputs.keys)),
-          NeoFirmwareConversions.requiredRadioNames.isSubset(of: Set(outputs.keys)),
+        guard NeoFirmwareConversions.requiredRadioNames.isSubset(of: Set(outputs.keys)),
           lsci != nil
         else { throw NativeFirmwareInputFailure.invalidSource }
       } else if peripherals != nil {
@@ -395,11 +401,16 @@
         try merge(bluetooth, source: "stub:recovery", into: &outputs, sources: &sources)
         for (name, data) in cameraBinaries {
           try merge([name: data], into: &fallback)
-          if !usesPreparedPeripherals {
+          if !usesPreparedCamera {
             try merge(
               NeoFirmwareConversions.camera(data, requireNeoSet: false),
               source: "stub:recovery", into: &outputs, sources: &sources)
           }
+        }
+        if usesPreparedPeripherals,
+          !NeoFirmwareConversions.requiredCameraNames.isSubset(of: Set(outputs.keys))
+        {
+          throw NativeFirmwareInputFailure.invalidSource
         }
         let factory = try InstallerPerformance.measure("vendor_factory") {
           try factoryFiles(package.storeIdentifier)

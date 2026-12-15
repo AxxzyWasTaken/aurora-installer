@@ -28,12 +28,14 @@
       var stubLacksBoard = false
       var base: NativeStubFileTests.ExecutionFixture { esp.images.base }
       init(
-        machine: String = "j700", machO: Bool = false,
+        machine: String = "j700", machO: Bool = false, secureStage1StandIn: Bool = false,
+        customStage1: Data? = nil,
         preparedSource: URL = URL(string: "https://example.test/restore.ipsw")!
       ) async throws {
         self.machine = machine
         let esp = try await NativeESPFileTests.Fixture(
-          deviceIdentifier: "apple," + machine, machO: machO)
+          deviceIdentifier: "apple," + machine, machO: machO,
+          secureStage1StandIn: secureStage1StandIn, customStage1: customStage1)
         self.esp = esp
         try await esp.prepare()
         let inputs = try NativeNeoPeripheralInputTests.InputFixture()

@@ -9,7 +9,7 @@ sudo aurora-restore apply 27.2.1          # prepare it (typed confirmation)
 sudo aurora-restore plan 27.2.1 --replace # give macOS Aurora's Linux space instead
 sudo aurora-restore cancel                # remove a prepared request
 aurora-restore dfu-help                   # restore from a second computer (erases everything)
-sudo aurora-restore media 27.2.1 --device /dev/sda  # installer USB disk: raises old system firmware
+sudo aurora-restore media 27.2.1 --device /dev/sda  # write a bootable macOS installer USB disk
 ```
 
 ## Why it works this way
@@ -29,7 +29,7 @@ It refuses: a board Apple's catalog doesn't list for the version; an older build
 
 ## Installer USB disk (`media`)
 
-`media` writes what `createinstallmedia` writes on a Mac: GPT, a 200 MiB EFI partition and an HFS+ volume with the Install macOS app from `InstallAssistant.pkg`'s Payload, its `SharedSupport.dmg` (streamed from Apple, SHA-1 from the package's checked table of contents, read back after writing), `/.IAPhysicalMedia`, the update's boot plists and a blessed `System/Library/CoreServices`. Started from Startup Options on a Mac whose system firmware is older than that macOS, Apple's installer offers a firmware-only update: the way to raise the firmware for the 27.2 stub on a Mac with no macOS left. Only a USB whole disk with nothing mounted or in use is accepted, after a typed confirmation. Needs `mkfs.hfsplus` (hfsplus-tools/hfsprogs), `mkfs.vfat` and the kernel's hfsplus. User steps: [firmware-update-usb.md](../../macOS/docs/firmware-update-usb.md).
+`media` writes what `createinstallmedia` writes on a Mac: GPT, a 200 MiB EFI partition and an HFS+ volume with the Install macOS app from `InstallAssistant.pkg`'s Payload, its `SharedSupport.dmg` (streamed from Apple, SHA-1 from the package's checked table of contents, read back after writing), `/.IAPhysicalMedia`, the update's boot plists and a blessed `System/Library/CoreServices`. Started from Startup Options on the target Mac, the USB disk boots into recoveryOS and launches the macOS installer (a full macOS installer, not a firmware-only mode). Only a USB whole disk with nothing mounted or in use is accepted, after a typed confirmation. Needs `mkfs.hfsplus` (hfsplus-tools/hfsprogs), `mkfs.vfat` and the kernel's hfsplus. User steps: [firmware-update-usb.md](../../macOS/docs/firmware-update-usb.md).
 
 ## Development
 

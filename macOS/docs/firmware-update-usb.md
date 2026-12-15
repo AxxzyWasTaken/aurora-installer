@@ -1,12 +1,12 @@
-# Raising a Mac's system firmware with an installer USB disk, from Linux
+# Writing a bootable macOS installer USB disk from Linux
 
-**Status:** the disk is built and checked on Linux (loop-device test, Apple's 27.2.1 package parsed file for file). The first run on a Mac below the floor is still to come.
+**Status:** verified with a synthetic 1 GiB loop-device test (`sudo make media-test`) and a physical 32 GB USB stick written from Linux and booted on a MacBook Neo (J700AP) through Startup Options into recoveryOS and `InstallAssistant`.
 
-## When you need it
+## What it does
 
-Aurora's startup container (the stub) is a macOS 27.2 one. A Mac's own system firmware (the boot loaders and the system recovery that Apple updates with macOS) must be at least as new as that, or the stub refuses to start. `aurora-stub sysfw status` tells you where your Mac stands. If it says the firmware is below the target and the Mac has no macOS left to run Software Update in, this is the way up that needs nothing but a USB disk.
+`aurora-restore media` builds a bootable macOS installer USB disk on Linux from Apple's `InstallAssistant.pkg`, using the same partition layout and volume structure that Apple's `createinstallmedia` creates on a Mac.
 
-It works because Apple's own installer checks the firmware: started from an installer disk, it notices the firmware is older than the macOS it carries and offers to update just the firmware. Apple makes such disks with `createinstallmedia` on a Mac. `aurora-restore media` makes the same kind of disk on Linux.
+Started from Startup Options, the disk boots into recoveryOS and launches Apple's full macOS installer (`InstallAssistant`). It does **not** provide a firmware-only update option: installing macOS from this disk requires space on the target disk.
 
 ## What you need
 
@@ -34,19 +34,19 @@ It works because Apple's own installer checks the firmware: started from an inst
 
    Already have `InstallAssistant.pkg`? `--pkg <file>` uses it instead of downloading, if its table of contents is the same as the one on Apple's server.
 
-3. On the Mac: plug the disk in and shut down. Press and hold the power button until the startup options appear. Select the installer disk ("Install macOS ...") and continue.
+3. On the Mac: plug the disk in and shut down. Press and hold the power button until Startup Options appear. Select the installer disk ("Install macOS ...") and continue.
 
-4. The installer says a firmware update is needed first and offers to update only the firmware. Choose that: it does not install macOS. The Mac restarts, possibly more than once.
+4. The Mac boots into recoveryOS and launches the macOS installer (`InstallAssistant`), where you can install macOS onto an available APFS volume or exit to Recovery utilities.
 
-5. Back in Startup Options, select your Aurora system, hold the Option key and choose "Always Use", so it stays the default.
-
-6. In Aurora: `aurora-stub sysfw status` should now report the new firmware. Then the 27.2 stub can be made.
+5. To boot back into Aurora afterwards, open Startup Options, select your Aurora system, hold the Option key and choose "Always Use" so it stays the default.
 
 ## What it writes
 
 GPT with an EFI system partition (FAT32, 200 MiB) and one HFS+ volume named after the installer app, the layout `createinstallmedia` uses. On the volume: the installer app from the package's Payload with `Contents/SharedSupport/SharedSupport.dmg`, `/.IAPhysicalMedia` (app name, version, build), the update's `SystemVersion.plist` and `PlatformSupport.plist` in `/System/Library/CoreServices` and with its `BuildManifest.plist` in `/restore`, the volume icon, `.metadata_never_index`, and `/System/Library/CoreServices` blessed in the volume header. Apple's files are written to your disk only; they are not stored or redistributed by Aurora.
 
-## Other ways up
+## Other firmware update routes
 
-- The Mac still has macOS: its Software Update raises the firmware with the macOS update.
-- A second computer with a USB-C cable: a DFU "update" restore (`aurora-restore dfu-help`) keeps the disk and replaces the firmware. Proven from Linux on an M1 Pro and an M4 Pro.
+Because the installer USB disk launches a full macOS installation rather than a firmware-only update:
+
+- If the Mac still has macOS installed, macOS Software Update raises the system firmware along with the macOS update.
+- With a second computer and a USB-C cable, a DFU revive (`aurora-restore dfu-help`) updates system firmware and recoveryOS without erasing the disk.

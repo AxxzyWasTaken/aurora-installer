@@ -8,7 +8,7 @@
     aurora-restore apply VERSION [--replace]  prepare it (asks for a typed confirmation)
     aurora-restore cancel [--regrow]          remove a prepared request (and give the space back)
     aurora-restore dfu-help                   the second-computer restore (erases everything)
-    aurora-restore media VERSION --device DEV a macOS installer USB disk (old firmware -> new)
+    aurora-restore media VERSION --device DEV write a bootable macOS installer USB disk
 
 A Mac only starts a macOS that Apple's own installer set up: the installer
 creates the APFS volumes, has Apple personalize the boot files for this Mac
@@ -1242,16 +1242,15 @@ def cmd_media(a):
     print(f"""
 Done in {(time.monotonic() - t0) / 60:.0f} min: {res['volume']} is "{res['name']}". Eject it with
   udisksctl power-off -b {dev['node']}
-Then, on the Mac whose firmware is to be raised:
+Then, on the target Mac:
   1. Plug the disk in and shut the Mac down.
-  2. Press and hold the power button until the startup options appear, select "{res['name']}"
+  2. Press and hold the power button until Startup Options appear, select "{res['name']}"
      and continue.
-  3. If the Mac's system firmware is older than macOS {info['version']} needs, the installer says
-     so and offers to update only the firmware: choose that. Installing macOS itself is not
-     needed and needs free space on the internal disk.
-  4. When the update is done, open Startup Options again, select your Aurora system, hold the
-     Option key and choose "Always Use" so it stays the default.
-  5. In Aurora: aurora-stub sysfw status shows the new system firmware.""")
+  3. The Mac boots into recoveryOS and launches the macOS {info['version']} installer (a full
+     macOS installer, not a firmware-only update; installing macOS requires space on the target
+     disk).
+  4. To boot back into Aurora afterwards, open Startup Options, select your Aurora system, hold
+     the Option key and choose "Always Use" so it stays the default.""")
     return 0
 
 
@@ -1295,7 +1294,7 @@ def main(argv=None, owner_fn=None):
                    help="also give the free space after the root partition back to Linux")
     s.add_argument("--dry-run", action="store_true")
     sub.add_parser("dfu-help", help="restore from a second computer (erases everything)")
-    s = sub.add_parser("media", help="write a macOS installer USB disk (raises old system firmware)")
+    s = sub.add_parser("media", help="write a bootable macOS installer USB disk")
     s.add_argument("version", help="e.g. 27.2.1, 27 (newest 27.x) or a build like 26B131")
     s.add_argument("--device", help="the USB disk to ERASE, e.g. /dev/sda (none: just check)")
     s.add_argument("--for", dest="target", metavar="BOARD",

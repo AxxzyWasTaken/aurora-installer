@@ -2,11 +2,10 @@
 # Copyright (c) 2026 The Aurora Silicon Contributors
 """aurora-restore media: a macOS installer USB disk, made from Linux.
 
-A Mac whose system firmware is older than the macOS it should run can raise it
-with Apple's own installer: started from an installer disk in Startup Options,
-the installer finds the firmware too old and offers to update only the
-firmware. Apple makes those disks with ``createinstallmedia`` on a Mac. This
-writes the same kind of disk on Linux, from Apple's InstallAssistant.pkg:
+Apple makes bootable macOS installer USB disks with ``createinstallmedia`` on a
+Mac. This writes the same kind of disk on Linux, from Apple's
+InstallAssistant.pkg, so the target Mac can boot into the macOS installer from
+Startup Options:
 
   * GPT: an EFI system partition (FAT32, 200 MiB), then one HFS+ volume named
     after the installer app (Apple's installer media are HFS+, never APFS).

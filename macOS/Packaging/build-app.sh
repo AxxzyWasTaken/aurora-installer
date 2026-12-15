@@ -31,24 +31,25 @@ build_jobs="${AURORA_BUILD_JOBS:-10}"
   || fail "AURORA_BUILD_JOBS must be a positive integer"
 export CARGO_BUILD_JOBS="$build_jobs"
 
-# The front end (Package.swift reads the same variable): its artwork under
-# Resources/Flavours/<Name>/ and its icon.
+# The front end (Package.swift reads the same variable): picks the app icon.
+# Resources/Flavours/Omarchy/ (including THIRD_PARTY_NOTICES-Omarchy.txt) is
+# bundled in both flavours because Aurora compiles the shared Omarchy views and
+# bundles OmarchyI18n.
 export AURORA_FLAVOUR="${AURORA_FLAVOUR:-aurora}"
+omarchy_flavour_resources="$package_directory/Resources/Flavours/Omarchy"
 case $AURORA_FLAVOUR in
   aurora)
-    flavour_resources=""
     app_icon="$script_directory/AuroraInstaller.icns"
     ;;
   omarchy)
-    flavour_resources="$package_directory/Resources/Flavours/Omarchy"
-    app_icon="$flavour_resources/OmarchyInstaller.icns"
+    app_icon="$omarchy_flavour_resources/OmarchyInstaller.icns"
     ;;
   *)
     fail "AURORA_FLAVOUR must be aurora or omarchy"
     ;;
 esac
-[[ -z $flavour_resources || -d $flavour_resources ]] \
-  || fail "flavour resources are missing: $flavour_resources"
+[[ -d $omarchy_flavour_resources ]] \
+  || fail "flavour resources are missing: $omarchy_flavour_resources"
 [[ -f $app_icon ]] || fail "flavour icon is missing: $app_icon"
 app_icon_name="$(basename "$app_icon" .icns)"
 
@@ -349,10 +350,8 @@ done
 if [[ -d "$package_directory/Resources/OmarchyI18n" ]]; then
   /usr/bin/ditto "$package_directory/Resources/OmarchyI18n" "$resources/OmarchyI18n"
 fi
-if [[ -n $flavour_resources ]]; then
-  # OmarchyResources.subdirectory: Contents/Resources/Flavours/<Name>/.
-  /usr/bin/ditto "$flavour_resources" "$resources/Flavours/$(basename "$flavour_resources")"
-fi
+# OmarchyResources.subdirectory: Contents/Resources/Flavours/Omarchy/.
+/usr/bin/ditto "$omarchy_flavour_resources" "$resources/Flavours/Omarchy"
 install -m 0444 "$package_directory/Design/Assets/MacBookPowerButton.png" "$resources/MacBookPowerButton.png"
 install -m 0444 "$package_directory/Design/Assets/MacDesktopPowerButton.png" "$resources/MacDesktopPowerButton.png"
 mkdir -p "$resources/RecoveryTemplate"

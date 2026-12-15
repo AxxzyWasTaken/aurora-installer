@@ -14,6 +14,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -976,6 +977,26 @@ class Unaligned(unittest.TestCase):
     def test_plain_root_plan_has_no_crypt_part(self):
         p = self.plan(self.gpt(0, 0), 2 * GIB)
         self.assertNotIn("crypt", p["shrink"])
+
+    def test_encrypted_shrink_requires_dynamic_luks2_before_resizing(self):
+        g = self.gpt(0, 0)
+        plan = ar.plan_alongside(g, {"esp": "E"}, None, 2 * GIB, min_size=0,
+                                 root_devs=["/dev/x2"], mounts=lambda n: [], fstab=set(),
+                                 crypt=self.CRYPT)
+        plan.update(g, partitions=g["parts"])
+        dump = ["cryptsetup", "luksDump", "--dump-json-metadata", "/dev/x2"]
+        for metadata in ("", "{}", '{"segments":{"0":{"type":"crypt","size":"1234"}}}'):
+            with self.subTest(metadata=metadata), mock.patch.object(ar, "run",
+                                                                   return_value=metadata) as run:
+                with self.assertRaisesRegex(ar.Refusal, "Nothing was shrunk"):
+                    ar.shrink(plan, "/")
+                run.assert_called_once_with(dump)
+        dynamic = '{"segments":{"0":{"type":"crypt","size":"dynamic"}}}'
+        with mock.patch.object(ar, "run", side_effect=[dynamic, "", ""]) as run, \
+                mock.patch.object(ar, "dev_id", return_value="1"):
+            ar.shrink(plan, "/")
+        self.assertEqual([c.args[0][0] for c in run.call_args_list],
+                         ["cryptsetup", "btrfs", "sfdisk"])
 
     def test_regrown_volume_must_reach_its_partition_before_the_file_system_grows(self):
         self.assertTrue(ar.crypt_reaches(self.CRYPT, 4 * GIB))

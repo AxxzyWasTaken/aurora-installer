@@ -932,10 +932,10 @@ else
         # Seen with 27.2.1 in System Recovery: the package installs the app, then its script
         # copies the package to "${{VOL}}Applications/..." (no slash), which is Recovery's RAM
         # disk and fills up. The app only lacks the package as SharedSupport.dmg: move it in.
-        app=$(ls -d "$VOL"/Applications/Install\ macOS*.app 2>/dev/null | head -n 1)
+        app=$(ls -d "$VOL"/Applications/Install\\ macOS*.app 2>/dev/null | head -n 1)
         [ -n "$app" ] || die "Apple's installer refused the package. Only $VOL was changed; to undo, delete “${{LABEL}}” in Disk Utility"
         say "Apple's package didn't finish; putting it into $app"
-        [ ! -d "${{VOL}}Applications" ] || rm -rf "${{VOL}}Applications"
+        [ ! -d "${{VOL}}Applications" ] || rm -rf "${{VOL:?}}Applications"
         mkdir -p "$app/Contents/SharedSupport"
         mv "$PKG" "$app/Contents/SharedSupport/SharedSupport.dmg"
     fi
@@ -1042,9 +1042,26 @@ def cmd_plan(a):
     return 0
 
 
+def require_dynamic_luks(node):
+    try:
+        metadata = json.loads(run(["cryptsetup", "luksDump", "--dump-json-metadata", node]))
+        segments = metadata["segments"]
+        segment = segments["0"]
+        if set(segments) == {"0"} and segment["type"] == "crypt" \
+                and segment["size"] == "dynamic":
+            return
+    except (Refusal, OSError, ValueError, KeyError, TypeError):
+        pass
+    raise Refusal(f"Couldn't verify that {node} is a LUKS2 partition with a single, dynamically "
+                  "sized encrypted segment. Nothing was shrunk. Use --replace, or free space "
+                  "by hand.")
+
+
 def shrink(plan, root):
     s = plan["shrink"]
     c = s.get("crypt")
+    if c:
+        require_dynamic_luks(s["node"])
     devid = dev_id(c["node"] if c else s["node"], root)
     run(["btrfs", "filesystem", "resize", f"{devid}:{c['fs'] if c else s['to']}", root])
     ss = plan["sector"]

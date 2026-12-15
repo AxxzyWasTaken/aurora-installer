@@ -15,6 +15,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -1122,6 +1123,83 @@ class EncryptedRoot(unittest.TestCase):
 
     CRYPT = {"node": "/dev/dm-0", "name": "root", "part": "/dev/vda6", "offset": 16 * MIB,
              "length": 100 * 1024 * MIB}
+
+    def test_move_exception_thaws_only_before_gpt_write(self):
+        part = {"node": self.CRYPT["part"], "uuid": "U", "start": 100 * MIB, "size": 50 * MIB}
+        gpt = {"parts": [part]}
+        plan = {"root": {"uuid": "U", "start": 100 * MIB, "end": 150 * MIB},
+                "newRoot": {"start": 20 * MIB, "size": 80 * MIB}}
+        a = types.SimpleNamespace(root="/", reboot_on_stale=True, progress_from=0)
+        for failure in ("before write", "readback", "record"):
+            with self.subTest(failure=failure), contextlib.ExitStack() as stack:
+                def edit(_disk, _gpt, _ops, before_store):
+                    if failure == "before write":
+                        raise wd.Refusal(failure)
+                    before_store()
+                    self.assertIn(signal.SIGTERM, signal.pthread_sigmask(signal.SIG_BLOCK, []))
+                    if failure == "readback":
+                        raise wd.Refusal(failure)
+                    return {"parts": [dict(part, start=20 * MIB, size=130 * MIB)]}
+
+                def note(phase, **kw):
+                    if phase == "moved-root":
+                        raise OSError(failure)
+
+                mask = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+                stack.enter_context(mock.patch.dict(os.environ, {wd.TEST_NO_RESTART: ""}))
+                stack.enter_context(mock.patch.object(wd, "require_geometry"))
+                stack.enter_context(mock.patch.object(wd, "crypt_problem", return_value=None))
+                stack.enter_context(mock.patch.object(wd, "btrfs_devs", return_value=[{"size": MIB}]))
+                stack.enter_context(mock.patch.object(wd, "disk_locked", contextlib.nullcontext))
+                dev = stack.enter_context(mock.patch.object(wd, "Direct")).return_value
+                dev.copy.return_value = dev.sha256.return_value = "hash"
+                stack.enter_context(mock.patch.object(wd, "gpt_edit", side_effect=edit))
+                stack.enter_context(mock.patch.object(wd, "PROGRESS"))
+                stack.enter_context(mock.patch.object(wd, "test_stop"))
+                stack.enter_context(mock.patch.object(wd.fcntl, "ioctl"))
+                stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                err = stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+                thaw = stack.enter_context(mock.patch.object(wd, "thaw"))
+                restart = stack.enter_context(mock.patch.object(wd, "restart_now"))
+                if failure == "record":
+                    self.assertEqual(wd.crypt_move(a, "/dev/vda", gpt, plan, self.CRYPT, note), 3)
+                    self.assertIn("Couldn't record the root move", err.getvalue())
+                else:
+                    with self.assertRaisesRegex(wd.Refusal, failure):
+                        wd.crypt_move(a, "/dev/vda", gpt, plan, self.CRYPT, note)
+                self.assertEqual(thaw.call_count, int(failure == "before write"))
+                self.assertEqual(restart.call_count, int(failure != "before write"))
+                self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, []), mask)
+
+    def test_thaw_requires_readable_geometry_of_encrypted_partition(self):
+        a = types.SimpleNamespace(chosen="/unused", disk="/dev/vda", root="/")
+        part = {"node": self.CRYPT["part"], "uuid": "U", "start": MIB, "size": MIB}
+        with mock.patch.dict(os.environ, {wd.TEST_NO_RESTART: ""}), \
+                mock.patch.object(wd, "read_chosen"), \
+                mock.patch.object(wd, "read_gpt", return_value={"parts": [part]}) as read_gpt, \
+                mock.patch.object(wd, "root_crypt", return_value=self.CRYPT) as root_crypt, \
+                mock.patch.object(wd, "kernel_parts", return_value={"6": (0, MIB)}) as kernel, \
+                mock.patch.object(wd, "thaw") as thaw, \
+                mock.patch.object(wd, "restart_now") as restart, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(wd.cmd_thaw(a), 3)
+            restart.assert_called_once_with()
+            read_gpt.return_value = {"parts": []}
+            with self.assertRaisesRegex(wd.Refusal, "isn't in the partition table"):
+                wd.cmd_thaw(a)
+            read_gpt.return_value = {"parts": [part]}
+            root_crypt.side_effect = wd.Refusal("unreadable mapping")
+            with self.assertRaisesRegex(wd.Refusal, "unreadable mapping"):
+                wd.cmd_thaw(a)
+            root_crypt.side_effect = None
+            kernel.side_effect = OSError("unreadable kernel geometry")
+            with self.assertRaisesRegex(wd.Refusal, "unreadable kernel geometry"):
+                wd.cmd_thaw(a)
+            thaw.assert_not_called()
+            kernel.side_effect = None
+            kernel.return_value = {"6": (MIB, MIB)}
+            self.assertEqual(wd.cmd_thaw(a), 0)
+            thaw.assert_called_once()
 
     def test_crypt_table(self):
         line = "0 419397632 crypt aes-xts-plain64 :64:logon:cryptsetup:x-d0 0 259:6 32768 " \

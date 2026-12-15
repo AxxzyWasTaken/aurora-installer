@@ -521,7 +521,7 @@ def root_crypt(root):
     devs = btrfs_devs(root)
     if len(devs) != 1:
         return None
-    kind = run(["lsblk", "-dn", "-o", "TYPE", devs[0]["path"]], check=False).strip()
+    kind = run(["lsblk", "-dn", "-o", "TYPE", devs[0]["path"]]).strip()
     return crypt_mapping(devs[0]["path"]) if kind == "crypt" else None
 
 
@@ -1052,7 +1052,7 @@ def disk_io(disk):
     return FileIO(disk)
 
 
-def gpt_edit(disk, gpt, ops, check_kernel=True):
+def gpt_edit(disk, gpt, ops, check_kernel=True, before_store=None):
     """One edit of the table (gpt_apply), written to both copies, read back
     and compared: both copies must hold exactly the planned entry array and
     keep the header fields. Returns the new table as read_gpt sees it."""
@@ -1068,6 +1068,8 @@ def gpt_edit(disk, gpt, ops, check_kernel=True):
             raise Refusal("The two copies of the partition table disagree about the disk; "
                           "nothing was changed.")
         want = gpt_apply(before["entries"], ss, ops, live["first"], live["last"])
+        if before_store is not None:
+            before_store()
         gpt_store(io, before, want)
         after = gpt_load(io, ss, size)
     finally:
@@ -1607,12 +1609,20 @@ def crypt_problem(root, crypt, part, hole):
 @contextlib.contextmanager
 def frozen(root):
     """The file system at `root` frozen (FIFREEZE): all of it is on the disk
-    and nothing more is written until it is thawed. Thaws on the way out,
-    also when SIGTERM ends the tool."""
+    and nothing more is written until it is thawed. Thaws on the way out
+    unless the caller is about to write the GPT, after which even a failed
+    write or readback may have switched the root and requires a restart."""
     fd = os.open(root, os.O_RDONLY | os.O_CLOEXEC)
+    mask = None
 
     def stop(signum, frame):
         raise SystemExit(1)
+
+    def switching():
+        nonlocal mask
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK,
+                                      (signal.SIGTERM, signal.SIGINT, signal.SIGHUP))
+
     before = signal.signal(signal.SIGTERM, stop)
     try:
         try:
@@ -1620,12 +1630,17 @@ def frozen(root):
         except OSError as e:
             raise Refusal(f"Couldn't freeze the root file system ({e}); nothing was changed.")
         try:
-            yield
+            yield switching
         finally:
-            thaw(fd)
+            if mask is None:
+                thaw(fd)
+            else:
+                restart_now()
     finally:
         signal.signal(signal.SIGTERM, before)
         os.close(fd)
+        if mask is not None:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
 
 def thaw(fd):
@@ -1643,9 +1658,11 @@ def restart_now():
     returns, so the root is never thawed there; if the restart doesn't come,
     the start stops here and a power cycle starts from the new place."""
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    sys.stdout.flush()
+    with contextlib.suppress(OSError):
+        sys.stdout.flush()
     while True:
-        run(["systemctl", "reboot", "--force", "--force"], check=False)
+        with contextlib.suppress(OSError):
+            run(["systemctl", "reboot", "--force", "--force"], check=False)
         time.sleep(30)
         try:
             with open("/proc/sysrq-trigger", "w") as f:
@@ -1684,7 +1701,7 @@ def crypt_move(a, disk, gpt, plan, crypt, note):
                       "after; restart.")
     note("moving-root")
     PROGRESS.say(a.progress_from, f"Moving {PRODUCT} into the space macOS had. {KEEP_ON}.")
-    with frozen(a.root):
+    with frozen(a.root) as switching:
         fs = btrfs_devs(a.root)[0]
         need = crypt_need(crypt, fs["size"], part["size"])
         if need > new["size"]:
@@ -1709,18 +1726,20 @@ def crypt_move(a, disk, gpt, plan, crypt, note):
                 raise Refusal(f"The copy of the encrypted root doesn't match it (sha256 {src_sum} "
                               f"/ {dst_sum} / {again}); nothing was switched.")
             after = gpt_edit(disk, gpt, [("move", old["uuid"], new["start"]),
-                                         ("extend", old["uuid"], old["end"])])
+                                         ("extend", old["uuid"], old["end"])],
+                             before_store=None if testing else switching)
         test_stop("table-root")
         moved = next(p for p in after["parts"] if p["uuid"] == old["uuid"])
         if (moved["start"], moved["start"] + moved["size"]) != (new["start"], old["end"]):
             raise Refusal("The partition table didn't come out as planned; stop and check "
                           f"`sfdisk -l {disk}`.")
-        note("moved-root", rootSha256=dst_sum, rootCopied=need)
+        try:
+            note("moved-root", rootSha256=dst_sum, rootCopied=need)
+        except (Refusal, OSError) as e:
+            print(f"Couldn't record the root move: {e}", file=sys.stderr)
         print(f"Moved the encrypted root to byte {new['start']} (sha256 {dst_sum}). Restarting "
               "so it is opened from there; the file system grows after that.", flush=True)
         PROGRESS.say(100, "Restarting to finish.", hold=3)
-        if not testing:
-            restart_now()
     return 3
 
 
@@ -2265,14 +2284,24 @@ def cmd_thaw(a):
         disk = a.disk or disk_of(chosen["esp"])
         gpt = read_gpt(disk)
         crypt = root_crypt(a.root)
-        stale = crypt and stale_parts(disk, gpt, {p["uuid"] for p in gpt["parts"] if
-                                                  p["node"] == os.path.realpath(crypt["part"])})
-    except (Refusal, OSError):
-        stale = False
+        if crypt:
+            node = os.path.realpath(crypt["part"])
+            part = next((p for p in gpt["parts"] if p["node"] == node), None)
+            if part is None:
+                raise Refusal(f"{node} isn't in the partition table of {disk}.")
+            stale = stale_parts(disk, gpt, {part["uuid"]})
+        else:
+            root_devices(a.root)
+            stale = []
+    except (Refusal, OSError, ValueError) as e:
+        raise Refusal(f"Couldn't verify it is safe to thaw the root file system ({e}); restart.")
     if stale and not os.environ.get(TEST_NO_RESTART):
-        print("The encrypted root was moved; restarting so it is opened from the new place.",
-              flush=True)
-        restart_now()
+        try:
+            print("The encrypted root was moved; restarting so it is opened from the new place.",
+                  flush=True)
+        finally:
+            restart_now()
+        return 3
     fd = os.open(a.root, os.O_RDONLY | os.O_CLOEXEC)
     try:
         if thaw(fd):

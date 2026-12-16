@@ -514,7 +514,9 @@
         if hasRecord { fixture.cameraCalibration = Data("synthetic camera record".utf8) }
         _ = try await fixture.prepareVendor()
         let outputs = try vendorOutputs(fixture)
-        var expected = ["BWC2-synthetic", "HmCA-synthetic", "trustobject-current"]
+        var expected = [
+          "ADCL-synthetic", "BWC2-synthetic", "HmCA-synthetic", "dCfg-synthetic", "trustobject-current",
+        ]
         if hasRecord { expected.append("iCCl-synthetic") }
         XCTAssertEqual(
           outputs.fallback.filter { $0.hasPrefix("com.apple.factorydata/") }.sorted(),

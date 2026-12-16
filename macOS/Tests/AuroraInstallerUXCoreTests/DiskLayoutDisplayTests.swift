@@ -138,7 +138,7 @@
       // Reclaiming the space is the one action, and it deletes all three.
       XCTAssertEqual(row.erase, .available)
       XCTAssertEqual(row.eraseTarget?.memberUUIDs.count, 3)
-      XCTAssertEqual(DiskLayoutDisplay.removes(row), "Removes its 3 partitions (6 GB).")
+      XCTAssertEqual(EraseSheetText.removes(row), "Removes its 3 partitions (6 GB).")
       XCTAssertFalse(layout.segments.map(\.name).contains("EFI - EDGE"))
       XCTAssertTrue(layout.rows[1].hasStartupVolume)
     }

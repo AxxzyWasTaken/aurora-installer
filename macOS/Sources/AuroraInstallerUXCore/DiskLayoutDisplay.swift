@@ -93,6 +93,9 @@
       public let startupContainerUUID: String?
       /// Only the startup container an unfinished installation left.
       public let partial: Bool
+      /// False for Linux partitions with no startup volume: unused space to
+      /// reclaim, never an installation.
+      public let hasStartupVolume: Bool
       /// Every row but the running macOS: whether Erase may delete it.
       public let erase: Availability?
       /// Set when Erase is available: exactly what it deletes.
@@ -104,7 +107,8 @@
 
       public init(
         id: String, kind: Kind, name: String, bytes: UInt64, icon: RowIcon,
-        startupContainerUUID: String? = nil, partial: Bool = false, erase: Availability? = nil,
+        startupContainerUUID: String? = nil, partial: Bool = false,
+        hasStartupVolume: Bool = true, erase: Availability? = nil,
         eraseTarget: EraseTarget? = nil, reset: Availability? = nil,
         shrink: InstallerPlanTarget? = nil
       ) {
@@ -116,14 +120,18 @@
         self.icon = icon
         self.startupContainerUUID = startupContainerUUID
         self.partial = partial
+        self.hasStartupVolume = hasStartupVolume
         self.erase = erase
         self.reset = reset
         self.shrink = shrink
       }
 
-      /// The line under the name: its size, nothing more.
+      /// The line under the name: its size, and what is unusual about it.
       public var detail: String {
-        partial
+        if !hasStartupVolume {
+          return "\(PlainLanguage.bytes(bytes)) · \(DiskLayoutDisplay.noStartupVolume)"
+        }
+        return partial
           ? "\(PlainLanguage.bytes(bytes)) · unfinished installation" : PlainLanguage.bytes(bytes)
       }
     }
@@ -239,6 +247,9 @@
     public static let resetUnavailableReason =
       "These partitions don’t match an installation that can be reset."
     public static let partialResetReason = "An unfinished installation can only be erased."
+    /// The row for EFI and Linux partitions with no startup volume.
+    public static let unusedLinuxName = "Unused Linux partitions"
+    public static let noStartupVolume = "no startup volume"
 
     /// Builds the screen from the disk's regions and what the inventory
     /// admits: free extents by offset, containers that can shrink with the
@@ -259,6 +270,7 @@
         guard let region else { return nil }
         switch region.kind {
         case .free, .appleSystem: return nil
+        case .linux where !region.hasStartupVolume: return Self.unusedLinuxName
         default: return region.name
         }
       }
@@ -301,9 +313,20 @@
         case .linux:
           segments.append(
             Segment(
-              id: id, kind: region.recognized ? .aurora : .otherLinux, name: region.name,
+              id: id, kind: region.recognized ? .aurora : .otherLinux,
+              name: region.hasStartupVolume ? region.name : Self.unusedLinuxName,
               bytes: region.lengthBytes))
           let erase = eraseAvailability(region)
+          guard region.hasStartupVolume else {
+            // Orphan EFI and Linux partitions: space to reclaim, never a stub
+            // or an installation, so no startup container and no Reset.
+            rows.append(
+              Row(
+                id: id, kind: .otherLinux, name: Self.unusedLinuxName, bytes: region.lengthBytes,
+                icon: .internalDrive, hasStartupVolume: false, erase: erase,
+                eraseTarget: eraseTarget(region, index: index)))
+            continue
+          }
           guard region.recognized else {
             rows.append(
               Row(

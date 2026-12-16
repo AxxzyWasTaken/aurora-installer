@@ -795,8 +795,9 @@ def write_stage1_job(
     validated = validate_stage1_job(payload)
 
     dest_dir = Path(esp_dir)
-    dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / "stage1-job.json"
+    refuse_dropped_compression(dest, validated)
+    dest_dir.mkdir(parents=True, exist_ok=True)
     tmp = dest_dir / f".stage1-job.json.tmp.{os.getpid()}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
     try:
@@ -813,6 +814,36 @@ def write_stage1_job(
             pass
         raise
     return dest
+
+
+def refuse_dropped_compression(dest: Path, job: dict) -> None:
+    """Refuse to replace a compressed job for the same object with an uncompressed one.
+
+    The previous publication chose compression for this exact object, group and
+    volume. Omitting it on a later publication would leave Recovery planning an
+    uncompressed enrollment, so stop and keep the previous job unchanged.
+    """
+    if job.get("compress") is True:
+        return
+    try:
+        previous = read_stage1_job(dest)
+    except (FileNotFoundError, OwnerError):
+        # Missing and known-invalid jobs retain the existing behavior.
+        return
+    except OSError as exc:
+        raise OwnerError(
+            f"Cannot read the existing Stage 1 job {dest}: {exc}. "
+            "No job was written. Check the EFI partition before retrying."
+        ) from exc
+    same_object = all(
+        previous.get(key) == job.get(key)
+        for key in ("volume_group_uuid", "volume_name", "stage1_object")
+    ) and str(previous.get("stage1_sha256")).lower() == str(job.get("stage1_sha256")).lower()
+    if same_object and previous.get("compress") is True:
+        raise OwnerError(
+            f"the existing Stage 1 job {dest} enrolls this object with compression; "
+            "stage it again with --compress (the existing job was not changed)"
+        )
 
 
 def read_stage1_job(path: str | Path) -> dict:

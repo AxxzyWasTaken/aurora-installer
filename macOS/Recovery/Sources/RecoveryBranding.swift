@@ -71,7 +71,8 @@ enum RecoveryBranding {
   private static var previewDistribution: String? {
     guard let id = previewValue("--preview-distro=") else { return nil }
     return [
-      "fedora": "Fedora Remix", "arch": "Arch Linux ARM", "nixos": "NixOS", "debian": "Debian",
+      "fedora": "Fedora Remix", "arch": "Arch Linux ARM", "nixos": "NixOS",
+      "debian": "Debian Testing",
       "omarchy": "Omarchy",
     ][id]
   }

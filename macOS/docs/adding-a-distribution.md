@@ -17,7 +17,6 @@ A distribution is data: one `DistributionDescriptor` in its own file and one lin
 - `distribution`: the stable id, lower case, no hyphen (`steamos`). It is persisted in saved selections and install records and starts every profile id (`<id>-<desktop>`). Never rename it.
 - `title`: the installation's full name ("Aurora Fedora Remix"). The plan, masthead, logs, volume and ESP names, and VoiceOver's value for the tile use it.
 - `shortTitle`: the tile's name, the name the project's trademark terms allow ("Fedora Remix", "Arch Linux ARM"). It must fit the tile on one line; the layout test measures it. It starts the tile's VoiceOver label.
-- `tileSubtitle`: optional, one short fact, 18 characters at most ("Testing").
 - `desktops`: in the order the chooser shows them. One desktop shows as a single row, not a lone card. Each has an id, a title, a blurb of a few words, an optional screenshot and a drawn illustration (`panel`, `topBar`, `shell`, `tiling`) used when there is no screenshot.
 - `defaultDesktop`: omit to preselect the first desktop.
 - `noticeMarkdown`: the legal line under the choices (rules below).

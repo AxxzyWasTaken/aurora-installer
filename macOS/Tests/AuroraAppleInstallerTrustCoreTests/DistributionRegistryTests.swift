@@ -11,7 +11,6 @@
       let id: String
       let title: String
       let shortTitle: String
-      let tileSubtitle: String?
       let desktops: [String]
       let defaultDesktop: String
       let notice: String
@@ -27,7 +26,7 @@
 
     private static let expected = [
       Expected(
-        id: "fedora", title: "Aurora Fedora Remix", shortTitle: "Fedora Remix", tileSubtitle: nil,
+        id: "fedora", title: "Aurora Fedora Remix", shortTitle: "Fedora Remix",
         desktops: ["kde", "gnome", "minimal"], defaultDesktop: "gnome",
         notice:
           "Aurora Fedora Remix contains modified Fedora® software and is not provided or "
@@ -37,7 +36,7 @@
         legacyTitles: ["Fedora Aurora Remix"], layouts: ["fedora-btrfs-v1": "btrfs"],
         availability: .everyone),
       Expected(
-        id: "arch", title: "Aurora Alarm", shortTitle: "Arch Linux ARM", tileSubtitle: nil,
+        id: "arch", title: "Aurora Alarm", shortTitle: "Arch Linux ARM",
         desktops: ["kde", "gnome", "minimal"], defaultDesktop: "kde",
         notice:
           "Aurora Alarm is based on Arch Linux ARM and is not provided or endorsed by the "
@@ -45,28 +44,28 @@
         legacyTitles: ["Aurora ALARM"],
         layouts: ["alarm-ext4-v1": "ext4", "alarm-btrfs-v1": "btrfs"], availability: .everyone),
       Expected(
-        id: "nixos", title: "Aurora NixOS", shortTitle: "NixOS", tileSubtitle: nil,
+        id: "nixos", title: "Aurora NixOS", shortTitle: "NixOS",
         desktops: ["kde", "gnome", "minimal"], defaultDesktop: "kde",
         notice:
           "Aurora NixOS is based on NixOS and is not provided or endorsed by the NixOS project.",
         legacyTitles: [], layouts: ["nixos-ext4-v1": "ext4", "nixos-btrfs-v1": "btrfs"],
         availability: .everyone),
       Expected(
-        id: "debian", title: "Aurora, based on Debian testing", shortTitle: "Debian",
-        tileSubtitle: "Testing", desktops: ["kde", "gnome", "minimal"], defaultDesktop: "kde",
+        id: "debian", title: "Aurora, based on Debian testing", shortTitle: "Debian Testing",
+        desktops: ["kde", "gnome", "minimal"], defaultDesktop: "kde",
         notice:
           "Aurora, based on Debian testing, is not provided or endorsed by the Debian project. "
           + "Debian is a registered trademark owned by Software in the Public Interest, Inc.",
         legacyTitles: [], layouts: ["debian-btrfs-v1": "btrfs"], availability: .everyone),
       Expected(
-        id: "ubuntu", title: "Aurora, based on Ubuntu 26.04", shortTitle: "Ubuntu",
-        tileSubtitle: "26.04", desktops: ["gnome", "minimal"], defaultDesktop: "gnome",
+        id: "ubuntu", title: "Aurora, based on Ubuntu 26.04", shortTitle: "Ubuntu 26.04",
+        desktops: ["gnome", "minimal"], defaultDesktop: "gnome",
         notice:
           "Aurora, based on Ubuntu 26.04, is not provided or endorsed by Canonical. "
           + "Ubuntu is a registered trademark of Canonical Ltd.",
         legacyTitles: [], layouts: ["ubuntu-btrfs-v1": "btrfs"], availability: .developerOnly),
       Expected(
-        id: "omarchy", title: "Omarchy Aurora", shortTitle: "Omarchy", tileSubtitle: nil,
+        id: "omarchy", title: "Omarchy Aurora", shortTitle: "Omarchy",
         desktops: ["hyprland"], defaultDesktop: "hyprland",
         notice:
           "Omarchy Aurora combines Omarchy with Aurora's Arch Linux ARM hardware stack and is "
@@ -81,7 +80,6 @@
         let id = expected.id
         XCTAssertEqual(Array(descriptor.title.utf8), Array(expected.title.utf8), id)
         XCTAssertEqual(Array(descriptor.shortTitle.utf8), Array(expected.shortTitle.utf8), id)
-        XCTAssertEqual(descriptor.tileSubtitle, expected.tileSubtitle, id)
         XCTAssertEqual(descriptor.desktops.map(\.desktop.rawValue), expected.desktops, id)
         XCTAssertEqual(descriptor.defaultDesktop.rawValue, expected.defaultDesktop, id)
         XCTAssertEqual(Array(descriptor.noticeMarkdown.utf8), Array(expected.notice.utf8), id)
@@ -97,7 +95,6 @@
         // The id type's lookups give the same values.
         XCTAssertEqual(descriptor.distribution.title, expected.title)
         XCTAssertEqual(descriptor.distribution.shortTitle, expected.shortTitle)
-        XCTAssertEqual(descriptor.distribution.tileSubtitle, expected.tileSubtitle)
         XCTAssertEqual(descriptor.distribution.availableDesktops.map(\.rawValue), expected.desktops)
         XCTAssertEqual(descriptor.distribution.defaultDesktop.rawValue, expected.defaultDesktop)
       }
@@ -234,7 +231,7 @@
           Set(distribution.desktops.map(\.desktop)).count, distribution.desktops.count, id)
         XCTAssertTrue(distribution.noticeMarkdown.contains("not provided"), id)
         XCTAssertFalse(distribution.title.isEmpty, id)
-        XCTAssertLessThanOrEqual(distribution.tileSubtitle?.count ?? 0, 18, id)
+        XCTAssertFalse(distribution.shortTitle.contains("\n"), id)
         XCTAssertFalse(id.contains("-"), "\(id): profile ids split at the first hyphen")
       }
     }

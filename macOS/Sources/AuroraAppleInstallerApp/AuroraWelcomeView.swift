@@ -22,9 +22,10 @@ enum DistributionChooserLayout {
     (columnWidth - desktopCardSpacing * CGFloat(desktopColumns - 1)) / CGFloat(desktopColumns)
   static let coordinateSpace = "distribution-chooser"
   /// The hero card's height range: it grows into the room the window
-  /// gives the first screen, up to this.
+  /// gives the first screen, up to this, and the card with its chip row is
+  /// centred in any room left, so its text half never shows an empty band.
   static let heroMinHeight: CGFloat = 180
-  static let heroMaxHeight: CGFloat = 460
+  static let heroMaxHeight: CGFloat = 260
 }
 
 struct AuroraWelcomeView: View {
@@ -179,7 +180,7 @@ struct AuroraWelcomeView: View {
         reduceMotion ? nil : .easeInOut(duration: InstallerMotion.standard),
         value: showsAll
       )
-      .frame(maxHeight: .infinity, alignment: .top)
+      .frame(maxHeight: .infinity, alignment: showsHero ? .center : .top)
     } note: {
       Text(selectedDistribution.map { Self.notice(for: $0) } ?? AttributedString())
         .chooserFrame("notice", to: onLayoutFrame)
@@ -227,18 +228,26 @@ struct AuroraWelcomeView: View {
     VStack(alignment: .leading, spacing: Space.m) {
       FeaturedTargetCard(target: featured, note: flavour.featuredNote)
         .frame(
-          minHeight: Layout.heroMinHeight, maxHeight: Layout.heroMaxHeight, alignment: .top)
+          minHeight: Layout.heroMinHeight, maxHeight: Layout.heroMaxHeight, alignment: .top
+        )
+        .chooserFrame("hero-card", to: onLayoutFrame)
       let others = shown.filter { $0.targetID != featured.targetID }
       if !others.isEmpty {
-        HStack(spacing: Space.s) {
-          Text("Also available:")
-            .font(InstallerTheme.caption)
-            .foregroundStyle(flavour.palette.secondaryText.color)
+        // One row on one centre line: label, chips and button share the
+        // button's height.
+        // Every other distribution keeps its chip as long as it can: the
+        // label goes first, then the last chips.
+        HStack(alignment: .center, spacing: Space.s) {
           ViewThatFits(in: .horizontal) {
-            alsoAvailable(others)
-            alsoAvailable(Array(others.prefix(2)))
+            alsoAvailable(others, labelled: true)
+            alsoAvailable(others, labelled: false)
+            alsoAvailable(Array(others.prefix(3)), labelled: true)
+            alsoAvailable(Array(others.prefix(3)), labelled: false)
+            alsoAvailable(Array(others.prefix(2)), labelled: false)
             EmptyView()
           }
+          .accessibilityElement(children: .contain)
+          .accessibilityLabel("Also available")
           Spacer(minLength: Space.m)
           Button("Other distributions") {
             if let firstOther = listedDistributions.first,
@@ -254,15 +263,21 @@ struct AuroraWelcomeView: View {
     }
   }
 
-  private func alsoAvailable(_ entries: [DistributionDescriptor]) -> some View {
-    HStack(spacing: Space.xs) {
+  private func alsoAvailable(_ entries: [DistributionDescriptor], labelled: Bool) -> some View {
+    HStack(spacing: Space.s) {
+      if labelled {
+        Text("Also available:")
+          .font(InstallerTheme.detail)
+          .foregroundStyle(flavour.palette.secondaryText.color)
+          .fixedSize()
+      }
       ForEach(entries) { entry in
         Button {
           select(entry)
           showsAll = true
         } label: {
-          HStack(spacing: Space.xs) {
-            TargetLogo(target: entry, size: 16)
+          HStack(spacing: Space.xs + Space.xxs) {
+            TargetLogo(target: entry, size: 18)
             Text(entry.shortTitle).lineLimit(1).fixedSize()
           }
         }
@@ -338,10 +353,6 @@ struct AuroraWelcomeView: View {
         Text(distribution.shortTitle).font(InstallerTheme.label)
           .lineLimit(1).fixedSize()
           .chooserFrame("tile-title-\(index)", to: onLayoutFrame)
-        if let subtitle = distribution.tileSubtitle {
-          Text(subtitle).font(InstallerTheme.caption).foregroundStyle(.secondary)
-            .lineLimit(1).fixedSize()
-        }
       }
       .padding(.horizontal, Space.s)
       .frame(width: Layout.tileWidth, height: Layout.tileHeight)
@@ -356,7 +367,7 @@ struct AuroraWelcomeView: View {
   nonisolated static func tileAccessibilityLabel(for distribution: DistributionDescriptor)
     -> String
   {
-    [distribution.shortTitle, distribution.tileSubtitle].compactMap { $0 }.joined(separator: ", ")
+    distribution.shortTitle
   }
 
   /// The installation's full name, read after the tile's name.

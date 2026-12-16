@@ -22,12 +22,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import recovery_payload as aurora_recovery
 
-# Every startup volume shows the Aurora mark: Fedora's, Arch Linux's, NixOS's and
-# Debian's logos are not used for Aurora releases without their owners' permission.
+# Every startup volume shows the Aurora mark: Fedora's, Arch Linux's, NixOS's,
+# Debian's and Ubuntu's logos are not used for Aurora releases without their owners' permission.
 AURORA_ICON = ROOT / 'Packaging/DistributionIcons/aurora.icns'
 DISTRIBUTION_ICONS = {
     distribution: AURORA_ICON
-    for distribution in ('fedora', 'arch', 'nixos', 'omarchy', 'debian')
+    for distribution in ('fedora', 'arch', 'nixos', 'omarchy', 'debian', 'ubuntu')
 }
 
 
@@ -461,12 +461,12 @@ def assemble(bundle, recovery, output, reuse_payload=False, release_id=None):
         raise ValueError("invalid delivery release identifier")
     image = json.loads(regular(bundle / 'image.json').read_text())
     profile = image['installation_profile']
-    if not re.fullmatch(r'(?:fedora|arch|nixos|debian)-(?:kde|gnome|minimal)|omarchy-hyprland', profile):
+    if not re.fullmatch(r'(?:fedora|arch|nixos|debian)-(?:kde|gnome|minimal)|ubuntu-(?:gnome|minimal)|omarchy-hyprland', profile):
         raise ValueError('unknown installation profile')
     stage2_members, confined, completion = boot_chain(bundle, complete_oled=True)
     distribution_icon = regular(DISTRIBUTION_ICONS[profile.split('-')[0]])
     expected_layout = {'fedora': 'fedora', 'arch': 'alarm', 'nixos': 'nixos', 'omarchy': 'alarm',
-                       'debian': 'debian'}[profile.split('-')[0]] + '-btrfs-v1'
+                       'debian': 'debian', 'ubuntu': 'ubuntu'}[profile.split('-')[0]] + '-btrfs-v1'
     if image['layout_kind'] != expected_layout or image['root_subvolume'] != 'root':
         raise ValueError('incompatible filesystem layout')
     for name in ('boot.img', 'root.img'):
@@ -515,7 +515,7 @@ def assemble(bundle, recovery, output, reuse_payload=False, release_id=None):
     with zipfile.ZipFile(payload) as archive:
         aurora_recovery.validate_payload(archive)
     title = {'fedora': 'Aurora Fedora Remix', 'arch': 'Aurora Alarm', 'nixos': 'Aurora NixOS', 'omarchy': 'Omarchy Aurora',
-             'debian': 'Aurora, based on Debian testing'}[profile.split('-')[0]]
+             'debian': 'Aurora, based on Debian testing', 'ubuntu': 'Aurora, based on Ubuntu 26.04'}[profile.split('-')[0]]
     # omarchy_target and omarchy-native-v1 are the published metadata contract
     # every released installer reads; they predate the Aurora name.
     template = {

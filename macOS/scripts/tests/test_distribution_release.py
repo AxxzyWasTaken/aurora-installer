@@ -17,7 +17,7 @@ spec.loader.exec_module(module)
 def delivery_model(profile, run="41"):
     """A model of the published development delivery lineage."""
     repository = {"fedora": "fedora-aurora", "arch": "alarm-aurora", "nixos": "nixos-aurora",
-                  "omarchy": "omarchy-aurora", "debian": "debian-aurora"}[profile.split("-")[0]]
+                  "omarchy": "omarchy-aurora", "debian": "debian-aurora", "ubuntu": "ubuntu-aurora"}[profile.split("-")[0]]
     name = f"{profile}-build-{run}.zip"
     return {"status": "enabled", "installationProfile": profile, "evidenceRevision": f"image-build-{run}",
             "payloadArtifact": {"sourceURL": f"https://github.com/aurora-silicon/{repository}/releases/download/"
@@ -294,6 +294,36 @@ class DistributionReleaseTests(unittest.TestCase):
         with patch.object(module, "ROOT", self.root):
             module.prepare(self.profiles, output, sealed=True)
         self.assertEqual({entry.name for entry in (output / "Profiles").iterdir()}, set(module.PROFILES))
+
+    def test_ubuntu_profiles_are_included_when_present_and_require_both(self):
+        import hashlib, shutil
+        fingerprint = "sha256:" + hashlib.sha256(self.public).hexdigest()
+        for profile in module.UBUNTU_PROFILES:
+            directory = self.profiles / profile
+            directory.mkdir(parents=True)
+            descriptor = {"schema_version": 3, "default_channel": "testing", "trust_root_fingerprint": fingerprint,
+                          "helper_mach_service_name": "invalid.example.installer.helper",
+                          "helper_code_signing_requirement": 'identifier "invalid.example.installer.helper"',
+                          "channels": {channel: {"catalog_url": "https://delivery.invalid/native/Profiles/"
+                                                 + profile + "/channels/" + ("edge-alpha" if channel == "edge" else channel) + "/catalog.signed.json"}
+                                       for channel in ("stable", "rc", "testing", "edge")}}
+            (directory / "release.json").write_text(json.dumps(descriptor))
+            (directory / "trust-root.ed25519.pub").write_bytes(self.public)
+            (directory / "catalog.json").write_text(json.dumps({
+                "schemaVersion": 5, "channel": "testing", "sequence": 1, "models": [delivery_model(profile)]}))
+            self.sign(directory)
+        output = self.root / "output"
+        with patch.object(module, "ROOT", self.root):
+            module.prepare(self.profiles, output, sealed=True)
+        self.assertEqual({entry.name for entry in (output / "Profiles").iterdir()},
+                         set(module.PROFILES) | set(module.DEBIAN_PROFILES) | set(module.UBUNTU_PROFILES))
+        self.assertEqual(module.UBUNTU_PROFILES, ("ubuntu-gnome", "ubuntu-minimal"))
+        shutil.rmtree(output)
+        shutil.rmtree(self.profiles / "ubuntu-minimal")
+        with patch.object(module, "ROOT", self.root):
+            with self.assertRaisesRegex(ValueError, "missing ubuntu-minimal"):
+                module.prepare(self.profiles, output, sealed=True)
+        self.assertFalse(output.exists())
 
     def test_engine_pinning_catalogs_emit_no_release(self):
         directory = self.profiles / "fedora-kde"

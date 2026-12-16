@@ -59,6 +59,13 @@
           + "Debian is a registered trademark owned by Software in the Public Interest, Inc.",
         legacyTitles: [], layouts: ["debian-btrfs-v1": "btrfs"], availability: .everyone),
       Expected(
+        id: "ubuntu", title: "Aurora, based on Ubuntu 26.04", shortTitle: "Ubuntu",
+        tileSubtitle: "26.04", desktops: ["gnome", "minimal"], defaultDesktop: "gnome",
+        notice:
+          "Aurora, based on Ubuntu 26.04, is not provided or endorsed by Canonical. "
+          + "Ubuntu is a registered trademark of Canonical Ltd.",
+        legacyTitles: [], layouts: ["ubuntu-btrfs-v1": "btrfs"], availability: .developerOnly),
+      Expected(
         id: "omarchy", title: "Omarchy Aurora", shortTitle: "Omarchy", tileSubtitle: nil,
         desktops: ["hyprland"], defaultDesktop: "hyprland",
         notice:
@@ -123,11 +130,11 @@
     func testPersistedIdsAndProfileIdsAreUnchanged() throws {
       XCTAssertEqual(
         AuroraDistribution.allCases.map(\.rawValue),
-        ["fedora", "arch", "nixos", "debian", "omarchy"])
+        ["fedora", "arch", "nixos", "debian", "ubuntu", "omarchy"])
       let optedIn = Self.omarchyAvailability == .everyone
       XCTAssertEqual(
         AuroraDistribution.installable,
-        [.fedora, .arch, .nixos, .debian] + (optedIn ? [.omarchy] : []))
+        [.fedora, .arch, .nixos, .debian, .ubuntu] + (optedIn ? [.omarchy] : []))
       let encoder = JSONEncoder()
       encoder.outputFormatting = .sortedKeys
       let selection = AuroraInstallationSelection(distribution: .fedora, desktop: .gnome)
@@ -160,7 +167,8 @@
     func testRecognizedTitlesAndESPLabelsAreUnchanged() {
       let titles: Set<String> = [
         "Aurora Fedora Remix", "Aurora Alarm", "Aurora NixOS", "Omarchy Aurora",
-        "Aurora, based on Debian testing", "Fedora Aurora Remix", "Aurora ALARM", "Omarchy",
+        "Aurora, based on Debian testing", "Aurora, based on Ubuntu 26.04",
+        "Fedora Aurora Remix", "Aurora ALARM", "Omarchy",
       ]
       XCTAssertEqual(NativeKnownInstallations.recognizedTitles, titles)
       // InstallConfESPLocator adds "EFI - OMARC" itself; "Omarchy" maps to it.
@@ -180,16 +188,18 @@
         "fedora-btrfs-v1": ("fedora", "btrfs"), "alarm-ext4-v1": ("arch", "ext4"),
         "alarm-btrfs-v1": ("arch", "btrfs"), "nixos-ext4-v1": ("nixos", "ext4"),
         "nixos-btrfs-v1": ("nixos", "btrfs"), "debian-btrfs-v1": ("debian", "btrfs"),
+        "ubuntu-btrfs-v1": ("ubuntu", "btrfs"),
       ]
       let kinds = Set(DistributionRegistry.all.flatMap { $0.payloadLayouts.map(\.kind) })
       XCTAssertEqual(kinds, Set(table.keys))
       for (kind, contract) in table {
         let derived = DistributionRegistry.payloadLayout(kind)
         XCTAssertEqual(derived?.filesystem, contract.1, kind)
+        let desktops = contract.0 == "ubuntu" ? ["gnome", "minimal"] : ["kde", "gnome", "minimal"]
         XCTAssertEqual(
           derived?.profileIDs,
           Set(
-            ["kde", "gnome", "minimal"].map { contract.0 + "-" + $0 }
+            desktops.map { contract.0 + "-" + $0 }
               + (kind == "alarm-btrfs-v1" ? ["omarchy-hyprland"] : [])), kind)
       }
       XCTAssertNil(DistributionRegistry.payloadLayout("steamos-ab-v1"))
@@ -210,7 +220,7 @@
         Dictionary(uniqueKeysWithValues: DistributionRegistry.all.map { ($0.id, $0.logo) }),
         [
           "fedora": "fedora", "arch": "arch", "nixos": "nixos", "omarchy": "omarchy",
-          "debian": "debian",
+          "debian": "debian", "ubuntu": nil,
         ])
     }
 

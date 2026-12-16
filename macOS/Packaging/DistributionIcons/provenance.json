@@ -22,7 +22,8 @@
         "arch",
         "nixos",
         "omarchy",
-        "debian"
+        "debian",
+        "ubuntu"
       ],
       "reason": "A startup volume icon is Aurora\u2019s product branding, so every installation shows the Aurora mark. Debian\u2019s logo may not be product branding, Arch Linux\u2019s marks need the Project Lead\u2019s permission, and the Fedora Remix, NixOS and Debian logos the chooser shows are licensed only to identify the base distribution (Resources/BrandSources/manifest.json records each one)."
     }

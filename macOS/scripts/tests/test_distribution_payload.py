@@ -672,8 +672,9 @@ class DistributionPayloadTests(unittest.TestCase):
         observed = {}
         provenance = json.loads((payload.ROOT / 'Packaging/DistributionIcons/provenance.json').read_text())['icons']
         for distribution, layout in [('fedora', 'fedora'), ('arch', 'alarm'), ('nixos', 'nixos'), ('omarchy', 'alarm'),
-                                     ('debian', 'debian')]:
-            for desktop in (('hyprland',) if distribution == 'omarchy' else ('kde', 'gnome', 'minimal')):
+                                     ('debian', 'debian'), ('ubuntu', 'ubuntu')]:
+            desktops = ('hyprland',) if distribution == 'omarchy' else (('gnome', 'minimal') if distribution == 'ubuntu' else ('kde', 'gnome', 'minimal'))
+            for desktop in desktops:
                 profile = distribution + '-' + desktop
                 self.image.update(installation_profile=profile, layout_kind=layout + '-btrfs-v1')
                 (self.bundle / 'image.json').write_text(json.dumps(self.image))
@@ -712,6 +713,26 @@ class DistributionPayloadTests(unittest.TestCase):
         self.assertEqual(metadata['default_os_name'], 'Aurora, based on Debian testing')
         self.assertEqual(metadata['name'], 'Aurora, based on Debian testing (gnome)')
         self.assertEqual(metadata['layout_kind'], 'debian-btrfs-v1')
+
+    def test_ubuntu_profiles_require_the_ubuntu_layout(self):
+        for layout in ('debian-btrfs-v1', 'alarm-btrfs-v1', 'ubuntu-ext4-v1'):
+            self.image.update(installation_profile='ubuntu-gnome', layout_kind=layout)
+            (self.bundle / 'image.json').write_text(json.dumps(self.image))
+            with self.assertRaisesRegex(ValueError, 'incompatible filesystem layout'):
+                payload.assemble(self.bundle, self.app, self.root / layout, release_id='fixture')
+        for profile in ('ubuntu-kde', 'ubuntu-hyprland'):
+            self.image.update(installation_profile=profile, layout_kind='ubuntu-btrfs-v1')
+            (self.bundle / 'image.json').write_text(json.dumps(self.image))
+            with self.assertRaisesRegex(ValueError, 'unknown installation profile'):
+                payload.assemble(self.bundle, self.app, self.root / profile, release_id='fixture')
+        self.image.update(installation_profile='ubuntu-minimal', layout_kind='ubuntu-btrfs-v1')
+        (self.bundle / 'image.json').write_text(json.dumps(self.image))
+        output = self.root / 'ubuntu-minimal'
+        payload.assemble(self.bundle, self.app, output, release_id='fixture')
+        metadata = json.loads((output / 'installer-data-ubuntu-minimal.json').read_text())['os_list'][0]
+        self.assertEqual(metadata['default_os_name'], 'Aurora, based on Ubuntu 26.04')
+        self.assertEqual(metadata['name'], 'Aurora, based on Ubuntu 26.04 (minimal)')
+        self.assertEqual(metadata['layout_kind'], 'ubuntu-btrfs-v1')
 
     def test_resume_rejects_an_icon_from_another_distribution(self):
         from unittest.mock import patch

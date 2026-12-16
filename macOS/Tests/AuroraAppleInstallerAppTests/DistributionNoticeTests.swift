@@ -31,6 +31,7 @@
       XCTAssertTrue(
         credits.contains(
           "Debian is a registered trademark owned by Software in the Public Interest, Inc."))
+      XCTAssertTrue(credits.contains("Ubuntu is a registered trademark of Canonical Ltd."))
       XCTAssertTrue(credits.contains("not provided, supported or endorsed"))
     }
 
@@ -124,6 +125,7 @@
       XCTAssertEqual(AuroraDistribution.arch.title, "Aurora Alarm")
       XCTAssertEqual(AuroraDistribution.nixos.title, "Aurora NixOS")
       XCTAssertEqual(AuroraDistribution.debian.title, "Aurora, based on Debian testing")
+      XCTAssertEqual(AuroraDistribution.ubuntu.title, "Aurora, based on Ubuntu 26.04")
       XCTAssertEqual(
         DistributionRegistry.all.flatMap(\.legacyTitles),
         ["Fedora Aurora Remix", "Aurora ALARM", "Omarchy"])
@@ -134,7 +136,7 @@
       // which the tile's accessibility value, the notice and the masthead use.
       XCTAssertEqual(
         DistributionRegistry.installable.filter { $0.distribution != .omarchy }.map(\.shortTitle),
-        ["Fedora Remix", "Arch Linux ARM", "NixOS", "Debian"])
+        ["Fedora Remix", "Arch Linux ARM", "NixOS", "Debian", "Ubuntu"])
       XCTAssertEqual(AuroraDistribution.omarchy.shortTitle, "Omarchy")
       for distribution in DistributionRegistry.all {
         XCTAssertFalse(distribution.shortTitle.contains("Aurora"), distribution.id)
@@ -148,6 +150,7 @@
       XCTAssertEqual(AuroraWelcomeView.tileAccessibilityLabel(for: .fedora), "Fedora Remix")
       XCTAssertEqual(AuroraWelcomeView.tileAccessibilityLabel(for: .debian), "Debian, Testing")
       XCTAssertEqual(AuroraDistribution.debian.tileSubtitle, "Testing")
+      XCTAssertEqual(AuroraDistribution.ubuntu.tileSubtitle, "26.04")
       XCTAssertNil(AuroraDistribution.fedora.tileSubtitle)
     }
   }

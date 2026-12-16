@@ -1338,6 +1338,37 @@ class Stage1JobCompressionTests(unittest.TestCase):
                     publish(esp, obj, sha.upper(), True)
                     self.assertIs(AO.read_stage1_job(job)["compress"], True)
 
+    def test_transient_read_error_keeps_previous_job(self):
+        import errno
+        from unittest.mock import patch
+        for writer, publish, refusal in self._writers():
+            for fixture, obj, digest in self.FIXTURES:
+                with self.subTest(writer=writer, fixture=fixture), tempfile.TemporaryDirectory() as td:
+                    esp = Path(td) / "esp"
+                    job = publish(esp, obj, digest, True)
+                    before = job.read_bytes()
+                    inode = job.stat().st_ino
+                    original = Path.read_bytes
+                    failed = []
+
+                    def one_error(path):
+                        if path == job and not failed:
+                            failed.append(path)
+                            raise OSError(errno.EIO, "simulated read failure")
+                        return original(path)
+
+                    with patch.object(Path, "read_bytes", one_error):
+                        with self.assertRaisesRegex(refusal, "simulated read failure"):
+                            publish(esp, obj, digest, False)
+                    self.assertEqual(failed, [job])
+                    self.assertEqual(job.read_bytes(), before)
+                    self.assertEqual(job.stat().st_ino, inode)
+                    self.assertEqual(list(esp.iterdir()), [job])
+                    with self.assertRaisesRegex(refusal, "--compress"):
+                        publish(esp, obj, digest, False)
+                    publish(esp, obj, digest, True)
+                    self.assertTrue(AO.read_stage1_job(job)["compress"])
+
     def test_other_objects_and_added_compression_still_publish(self):
         for writer, publish, _ in self._writers():
             with self.subTest(writer=writer), tempfile.TemporaryDirectory() as td:

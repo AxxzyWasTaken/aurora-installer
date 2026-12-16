@@ -821,9 +821,14 @@ def refuse_dropped_compression(dest: Path, job: dict) -> None:
         return
     try:
         previous = read_stage1_job(dest)
-    except (OSError, OwnerError):
-        # Recovery refuses a missing or invalid job, so there is no mode to keep.
+    except (FileNotFoundError, OwnerError):
+        # Missing and known-invalid jobs retain the existing behavior.
         return
+    except OSError as exc:
+        raise OwnerError(
+            f"Cannot read the existing Stage 1 job {dest}: {exc}. "
+            "No job was written. Check the EFI partition before retrying."
+        ) from exc
     same_object = all(
         previous.get(key) == job.get(key)
         for key in ("volume_group_uuid", "volume_name", "stage1_object")

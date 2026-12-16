@@ -764,7 +764,11 @@ enum RecoveryActions {
             try Data(contentsOf: target) == stage2,
             "The pending startup bundle changed; its recovery record was preserved.")
           if let keys { try StartupKeyFiles.verify(keys, esp: espRoot) }
-          if let policy { try StartupKeyFiles.verify(policy, esp: espRoot) }
+          if let policy {
+            try StartupKeyFiles.verify(policy, esp: espRoot)
+          } else {
+            try StartupKeyFiles.verifyNoPolicy(esp: espRoot)
+          }
         },
         enroll: {
           progress(

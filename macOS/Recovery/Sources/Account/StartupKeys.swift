@@ -260,6 +260,13 @@ public enum StartupKeyFiles {
     else { throw Changed() }
   }
 
+  /// Checks that the partition holds no policy record, as after a setup that
+  /// configures none.
+  public static func verifyNoPolicy(esp: URL) throws {
+    guard !FileManager.default.fileExists(atPath: esp.appendingPathComponent(policyRecord).path)
+    else { throw Changed() }
+  }
+
   /// Removes a policy record an earlier setup left, so a setup without one
   /// leaves both measured boot and enforcing off.
   public static func removePolicy(esp: URL) throws {

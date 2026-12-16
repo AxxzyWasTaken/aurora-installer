@@ -250,6 +250,9 @@ import Foundation
     let record = Data("MEASURED_BOOT=on\nENFORCE=off\n".utf8)
     precondition(file(StartupKeyFiles.policyRecord) == record)
     try StartupKeyFiles.verify(measured, esp: esp)
+    fails("a policy record where none is configured") {
+      try StartupKeyFiles.verifyNoPolicy(esp: esp)
+    }
     fails("a policy record for another policy") {
       try StartupKeyFiles.verify(
         StartupSecurityPolicy(measuredBoot: false, enforce: false), esp: esp)
@@ -258,6 +261,7 @@ import Foundation
     try StartupKeyFiles.removePolicy(esp: esp)
     precondition(file(StartupKeyFiles.policyRecord) == nil)
     fails("a missing policy record") { try StartupKeyFiles.verify(measured, esp: esp) }
+    try StartupKeyFiles.verifyNoPolicy(esp: esp)
     try StartupKeyFiles.write(measured, esp: esp, save: save)
     try StartupKeyFiles.remove(esp: esp)
     for path in [

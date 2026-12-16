@@ -4,7 +4,9 @@ import SwiftUI
 /// The chooser's hero: the flavour's featured target, already selected. Its
 /// logo, name and Recommended tag, its pitch and the flavour's note in the
 /// left half, a picture of its desktop in the right half (mockup Main). The
-/// card takes the height it is given, so the first screen has no empty band.
+/// card takes the height it is given, up to `maxHeight`; the text is centred
+/// in its half. One shape draws the fill, clips both halves and strokes the
+/// border, so the picture's wash ends exactly on the border at every corner.
 struct FeaturedTargetCard: View {
   let target: DistributionDescriptor
   var note: String?
@@ -13,6 +15,9 @@ struct FeaturedTargetCard: View {
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
   private static let radius: CGFloat = 16
+  private static var shape: RoundedRectangle {
+    RoundedRectangle(cornerRadius: radius, style: .continuous)
+  }
 
   nonisolated static func accessibilitySummary(
     target: DistributionDescriptor, note: String?
@@ -24,25 +29,26 @@ struct FeaturedTargetCard: View {
   }
 
   var body: some View {
-    InstallerCard(padding: 0, radius: Self.radius) {
-      // Two equal halves at every window size: the column is at least 720
-      // points wide, which leaves the text half room for the title row.
-      HStack(spacing: 0) {
-        text
-          .padding(Space.xl)
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        picture
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-      }
-      .frame(maxHeight: .infinity)
-      .clipShape(RoundedRectangle(cornerRadius: Self.radius, style: .continuous))
+    // Two equal halves at every window size: the column is at least 720
+    // points wide, which leaves the text half room for the title row.
+    HStack(spacing: 0) {
+      text
+        .padding(Space.xl)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+      picture
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+    // Zero minimums: the card is exactly the size it is given, so nothing
+    // inside can grow it past its own border.
+    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+    .background(flavour.palette.surface.color)
+    .clipShape(Self.shape)
     .overlay(
-      RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
-        .strokeBorder(
-          flavour.palette.accent.color.opacity(contrast == .increased ? 0.9 : 0.55),
-          lineWidth: contrast == .increased ? 2 : 1.5)
+      Self.shape.strokeBorder(
+        flavour.palette.accent.color.opacity(contrast == .increased ? 0.9 : 0.55),
+        lineWidth: contrast == .increased ? 2 : 1.5)
     )
+    .contentShape(Self.shape)
     .accessibilityElement(children: .combine)
     .accessibilityLabel(Self.accessibilitySummary(target: target, note: note))
     .accessibilityAddTraits(.isSelected)
@@ -99,6 +105,10 @@ struct FeaturedTargetCard: View {
               startPoint: .topLeading, endPoint: .bottomTrailing)
           }
         }
+        // One hairline between the halves, as the design canvas draws it.
+        .overlay(alignment: .leading) {
+          Rectangle().fill(flavour.palette.border.color).frame(width: 1)
+        }
         .accessibilityHidden(true)
     }
   }
@@ -121,7 +131,9 @@ struct RecommendedTag: View {
   }
 }
 
-/// A small capsule button: an "Also available" entry.
+/// A capsule button for an "Also available" entry: the same height, text
+/// size and text colour as the large secondary button beside it, so the row
+/// shares one centre line and reads at full contrast.
 struct InstallerChipButtonStyle: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
     InstallerChipBody(configuration: configuration)
@@ -137,9 +149,10 @@ private struct InstallerChipBody: View {
 
   var body: some View {
     configuration.label
-      .font(InstallerTheme.caption)
-      .foregroundStyle(flavour.palette.secondaryText.color)
-      .padding(.horizontal, Space.s + Space.xxs).padding(.vertical, Space.xs)
+      .font(InstallerTheme.label)
+      .foregroundStyle(flavour.palette.text.color)
+      .padding(.horizontal, Space.m)
+      .frame(minHeight: InstallerTheme.buttonHeight)
       .background(
         Capsule().fill(hovered ? flavour.palette.raised.color : flavour.palette.surface.color)
       )

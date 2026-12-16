@@ -4,8 +4,8 @@ extension DistributionDescriptor {
   /// Developer mode only until its signed catalog is live in
   /// aurora-distributions; then make it `.everyone`.
   public static let ubuntu = DistributionDescriptor(
-    distribution: .ubuntu, title: "Aurora, based on Ubuntu 26.04", shortTitle: "Ubuntu",
-    tileSubtitle: "26.04", desktops: [.gnome, .minimal],
+    distribution: .ubuntu, title: "Aurora, based on Ubuntu 26.04", shortTitle: "Ubuntu 26.04",
+    desktops: [.gnome, .minimal],
     noticeMarkdown:
       "Aurora, based on Ubuntu 26.04, is not provided or endorsed by Canonical. "
       + "Ubuntu is a registered trademark of Canonical Ltd.",

@@ -23,6 +23,11 @@ struct InstallerPageHeader {
 struct InstallerPage<Content: View, Note: View, Actions: View>: View {
   static var maxColumnWidth: CGFloat { 880 }
   static var margin: CGFloat { 40 }
+  /// The masthead starts under the title bar's close, minimise and zoom
+  /// buttons, never beside them: their row (26 points from the window's
+  /// top) plus the page's block gap, as the design canvas draws it. The
+  /// mark then keeps the column's leading edge on every step.
+  static var mastheadTop: CGFloat { 26 + Space.l }
 
   let header: InstallerPageHeader
   /// The step bar's step, or nil to leave the bar out.
@@ -52,7 +57,7 @@ struct InstallerPage<Content: View, Note: View, Actions: View>: View {
         device: header.device, channel: header.channel,
         existingInstallation: header.existingInstallation
       )
-      .padding(.top, Space.l + Space.xs)
+      .padding(.top, Self.mastheadTop)
       if let step {
         StepBar(step: step).padding(.top, Space.l + Space.xs)
       }

@@ -224,21 +224,31 @@
       XCTAssertLessThanOrEqual(lastDesktop.maxY + Space.l, notice.minY + 0.5)
     }
 
-    /// The first screen fills the window: the hero card grows into the room
-    /// above the footer instead of leaving an empty band (Ryan 11-30), and
-    /// still fits with the footer at the minimum size.
+    /// The first screen has no empty band: the hero card grows into the room
+    /// above the footer (Ryan 11-30) up to its maximum height, so its text
+    /// half never stands half empty (Ryan 12-16); room past that is split
+    /// evenly above and below the card and its chip row. It still fits with
+    /// the footer at the minimum size.
     func testTheHeroFillsTheRoomAboveTheFooter() throws {
-      for size in Self.sizes {
+      for size in Self.sizes + [CGSize(width: 1280, height: 1000)] {
         let hosted = host(size, Self.lists[1], selection: AuroraInstallationSelection(.omarchy))
         defer { hosted.window.close() }
         let label = "\(size)"
         let hero = try XCTUnwrap(hosted.frames["hero"], label)
+        let card = try XCTUnwrap(hosted.frames["hero-card"], label)
+        let content = try XCTUnwrap(hosted.frames["page-content"], label)
         let footer = try XCTUnwrap(hosted.frames["page-footer"], label)
         XCTAssertNil(hosted.frames["choices"], label)
         XCTAssertLessThanOrEqual(hero.maxY, footer.minY + 0.5, label)
-        XCTAssertGreaterThanOrEqual(hero.height, Layout.heroMinHeight, label)
-        // Only the content's bottom margin between the hero and the footer.
-        XCTAssertLessThanOrEqual(footer.minY - hero.maxY, Space.l + 1, label)
+        XCTAssertGreaterThanOrEqual(card.height, Layout.heroMinHeight, label)
+        XCTAssertLessThanOrEqual(card.height, Layout.heroMaxHeight + 0.5, label)
+        if card.height < Layout.heroMaxHeight - 0.5 {
+          // Only the content's bottom margin between the hero and the footer.
+          XCTAssertLessThanOrEqual(footer.minY - hero.maxY, Space.l + 1, label)
+        } else {
+          XCTAssertEqual(
+            hero.minY - content.minY, content.maxY - hero.maxY, accuracy: 1, label)
+        }
       }
     }
 
@@ -335,7 +345,7 @@
       XCTAssertEqual(
         AuroraWelcomeView.notice(for: omarchyNext).runs.compactMap(\.link),
         [URL(string: "https://omarchy.org/")!])
-      XCTAssertEqual(AuroraWelcomeView.tileAccessibilityLabel(for: steamOS), "SteamOS, Unofficial")
+      XCTAssertEqual(AuroraWelcomeView.tileAccessibilityLabel(for: steamOS), "SteamOS")
       XCTAssertEqual(AuroraWelcomeView.tileAccessibilityValue(for: steamOS), "SteamOS for Aurora")
       // Nothing leaks into what this build ships or installs.
       XCTAssertFalse(DistributionRegistry.all.contains(steamOS))

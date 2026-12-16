@@ -136,7 +136,7 @@
       // which the tile's accessibility value, the notice and the masthead use.
       XCTAssertEqual(
         DistributionRegistry.installable.filter { $0.distribution != .omarchy }.map(\.shortTitle),
-        ["Fedora Remix", "Arch Linux ARM", "NixOS", "Debian", "Ubuntu"])
+        ["Fedora Remix", "Arch Linux ARM", "NixOS", "Debian Testing", "Ubuntu 26.04"])
       XCTAssertEqual(AuroraDistribution.omarchy.shortTitle, "Omarchy")
       for distribution in DistributionRegistry.all {
         XCTAssertFalse(distribution.shortTitle.contains("Aurora"), distribution.id)
@@ -148,10 +148,9 @@
           AuroraWelcomeView.tileAccessibilityValue(for: distribution), distribution.title)
       }
       XCTAssertEqual(AuroraWelcomeView.tileAccessibilityLabel(for: .fedora), "Fedora Remix")
-      XCTAssertEqual(AuroraWelcomeView.tileAccessibilityLabel(for: .debian), "Debian, Testing")
-      XCTAssertEqual(AuroraDistribution.debian.tileSubtitle, "Testing")
-      XCTAssertEqual(AuroraDistribution.ubuntu.tileSubtitle, "26.04")
-      XCTAssertNil(AuroraDistribution.fedora.tileSubtitle)
+      // One line, the same name everywhere: tile, chip and VoiceOver.
+      XCTAssertEqual(AuroraWelcomeView.tileAccessibilityLabel(for: .debian), "Debian Testing")
+      XCTAssertEqual(AuroraDistribution.debian.shortTitle, "Debian Testing")
     }
   }
 #endif

@@ -515,7 +515,8 @@
         _ = try await fixture.prepareVendor()
         let outputs = try vendorOutputs(fixture)
         var expected = [
-          "ADCL-synthetic", "BWC2-synthetic", "HmCA-synthetic", "dCfg-synthetic", "trustobject-current",
+          "ADCL-synthetic", "BWC2-synthetic", "HmCA-synthetic", "dCfg-synthetic",
+          "trustobject-current",
         ]
         if hasRecord { expected.append("iCCl-synthetic") }
         XCTAssertEqual(

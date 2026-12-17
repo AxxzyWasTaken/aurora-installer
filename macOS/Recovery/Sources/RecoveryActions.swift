@@ -1007,20 +1007,33 @@ enum RecoveryActions {
     try installed()["recoveryAccountRequired"] as? Bool == true
   }
 
+  /// The Stage 2 a restart will boot. The distribution may have updated it
+  /// since setup; that is logged, not refused (RecoveryStage2Check).
+  static func checkInstalledStage2() throws {
+    let config = try configuration.get()
+    let bundled = try asset("raw/boot.bin", manifest: manifest())
+    let target = try esp().appendingPathComponent(config.stage2Path)
+    let installed = try? Data(contentsOf: target)
+    let limit =
+      AuraBootMode(recorded: config.bootMode) == .macho
+      ? ExecuteWindow.auraSlot : MachOBootObject.maximumCustomStage2Bytes
+    if try RecoveryStage2Check.check(installed: installed, bundled: bundled, limit: limit)
+      == .updated,
+      let installed
+    {
+      InstallerLog.shared.append(
+        "Stage 2 at \(config.stage2Path) was updated since setup (SHA-256 \(hash(installed)); setup installed \(hash(bundled))). Restarting with the updated one."
+      )
+    }
+  }
+
   static func restartCompletedSetup() throws {
     try recoveryOnly()
     let record = try installed()
     try RecoveryDirectRestart.perform(
       receipt: record,
       hasPendingInstallation: FileManager.default.fileExists(atPath: pendingInstallation.path),
-      verifyBundle: {
-        let config = try configuration.get()
-        let expected = try asset("raw/boot.bin", manifest: manifest())
-        let target = try esp().appendingPathComponent(config.stage2Path)
-        try check(
-          try Data(contentsOf: target) == expected,
-          "The installed startup bundle changed. Restore it before restarting.")
-      },
+      verifyBundle: { try checkInstalledStage2() },
       isTargetDefault: targetIsDefaultBoot,
       restart: {
         InstallerLog.shared.append("Setup complete. Restarting now.")
@@ -1031,12 +1044,7 @@ enum RecoveryActions {
   static func skipRecoveryAccountAndRestart() throws {
     try recoveryOnly()
     let record = try installed()
-    let config = try configuration.get()
-    let expected = try asset("raw/boot.bin", manifest: manifest())
-    let target = try esp().appendingPathComponent(config.stage2Path)
-    try check(
-      try Data(contentsOf: target) == expected,
-      "The installed startup bundle changed. Restore it before restarting.")
+    try checkInstalledStage2()
     try RecoveryAccountRestart.perform(
       receipt: record,
       hasPendingInstallation: FileManager.default.fileExists(atPath: pendingInstallation.path),

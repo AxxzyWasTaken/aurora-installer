@@ -799,14 +799,18 @@ def write_stage1_job(
     validated = validate_stage1_job(payload)
 
     dest_dir = Path(esp_dir)
-    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / "stage1-job.json"
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise OwnerError(f"Cannot save the job at {dest}. Check the EFI partition and retry. {exc}") from exc
     data = (json.dumps(validated, indent=2, sort_keys=True) + "\n").encode("utf-8")
-    with stage1_job_writer_lock(dest_dir):
-        refuse_dropped_compression(dest_dir / "stage1-job.json", validated)
-        return _publish_stage1_job(dest_dir, data)
+    with stage1_job_writer_lock(dest_dir) as dfd:
+        refuse_dropped_compression(dest, validated)
+        return _publish_stage1_job(dest_dir, data, dfd)
 
 
-def _publish_stage1_job(directory: Path, data: bytes) -> Path:
+def _publish_stage1_job(directory: Path, data: bytes, dfd: int) -> Path:
     """Return only after the renamed job has been flushed and read back."""
     if sys.platform == "linux":
         try:
@@ -819,34 +823,37 @@ def _publish_stage1_job(directory: Path, data: bytes) -> Path:
     tmp = f".{dest.name}.tmp.{secrets.token_hex(8)}"
     replaced = False
     try:
-        directory.mkdir(parents=True, exist_ok=True)
-        dfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        # Keep writing through the descriptor we locked. Reopening the path
+        # after the prior-job check could publish on a replacement volume.
+        if not os.path.samestat(os.fstat(dfd), directory.stat()):
+            raise OSError("the destination directory changed")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644, dir_fd=dfd)
         try:
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644, dir_fd=dfd)
-            try:
-                with os.fdopen(fd, "wb") as fh:
-                    fh.write(data)
-                    fh.flush()
-                    os.fsync(fh.fileno())
-                os.replace(tmp, dest.name, src_dir_fd=dfd, dst_dir_fd=dfd)
-                replaced = True
-            finally:
-                if not replaced:
-                    os.unlink(tmp, dir_fd=dfd)
-
-            # Flush the whole filesystem first. On Linux FAT, a reset after
-            # directory fsync alone can leave a readable job on a free cluster.
-            if sys.platform == "linux" and syncfs(dfd) != 0:
-                code = ctypes.get_errno()
-                raise OSError(code, os.strerror(code))
-            os.fsync(dfd)
-            if not os.path.samestat(os.fstat(dfd), directory.stat()):
-                raise OSError("the destination directory changed")
-            with dest.open("rb") as fh:
-                if fh.read(len(data) + 1) != data:
-                    raise OSError("the saved job differs from the staged bytes")
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, dest.name, src_dir_fd=dfd, dst_dir_fd=dfd)
+            replaced = True
         finally:
-            os.close(dfd)
+            if not replaced:
+                os.unlink(tmp, dir_fd=dfd)
+
+        # Flush the whole filesystem first. On Linux FAT, a reset after
+        # directory fsync alone can leave a readable job on a free cluster.
+        if sys.platform == "linux" and syncfs(dfd) != 0:
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code))
+        os.fsync(dfd)
+        if not os.path.samestat(os.fstat(dfd), directory.stat()):
+            raise OSError("the destination directory changed")
+        with dest.open("rb") as fh:
+            if fh.read(len(data) + 1) != data:
+                raise OSError("the saved job differs from the staged bytes")
+            if not os.path.samestat(os.fstat(fh.fileno()), os.stat(dest.name, dir_fd=dfd)):
+                raise OSError("the saved job changed during readback")
+        if not os.path.samestat(os.fstat(dfd), directory.stat()):
+            raise OSError("the destination directory changed during readback")
     except OSError as exc:
         if replaced:
             raise OwnerError(
@@ -885,7 +892,7 @@ def stage1_job_writer_lock(dest_dir: Path):
             raise OwnerError(
                 f"Cannot lock the Stage 1 job directory {dest_dir}: {exc}. No job was written."
             ) from exc
-        yield
+        yield fd
     finally:
         os.close(fd)
 

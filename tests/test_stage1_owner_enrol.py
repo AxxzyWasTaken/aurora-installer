@@ -496,7 +496,8 @@ class JobPersistenceTests(unittest.TestCase):
         self.path.write_bytes(b"prior job")
 
     def publish(self):
-        return AO._publish_stage1_job(self.directory, b"new job")
+        with AO.stage1_job_writer_lock(self.directory) as dfd:
+            return AO._publish_stage1_job(self.directory, b"new job", dfd)
 
     @unittest.skipUnless(sys.platform == "linux", "Linux syncfs")
     def test_filesystem_flush_precedes_directory_flush(self):
@@ -1518,6 +1519,58 @@ class Stage1JobCompressionTests(unittest.TestCase):
                 publish(esp, obj, sha, False)
                 self.assertIs(AO.read_stage1_job(job)["compress"], False)
 
+
+    def test_directory_creation_failure_is_a_writer_error(self):
+        for writer, publish, refusal in self._writers():
+            with self.subTest(writer=writer), tempfile.TemporaryDirectory() as td:
+                esp = Path(td) / "esp"
+                esp.write_bytes(b"occupied")
+                _, obj, sha = self.FIXTURES[0]
+                with self.assertRaisesRegex(refusal, "Cannot save the job at"):
+                    publish(esp, obj, sha, True)
+                self.assertEqual(esp.read_bytes(), b"occupied")
+                self.assertEqual(list(Path(td).iterdir()), [esp])
+
+    def test_identical_bytes_on_replacement_volume_do_not_verify(self):
+        for writer, publish, refusal in self._writers():
+            with self.subTest(writer=writer), tempfile.TemporaryDirectory() as td:
+                esp = Path(td) / "esp"
+                saved = Path(td) / "saved"
+                _, obj, sha = self.FIXTURES[0]
+                original_open = Path.open
+
+                def swap(path, *args, **kwargs):
+                    if path == esp / "stage1-job.json" and not saved.exists():
+                        esp.rename(saved)
+                        esp.mkdir()
+                        shutil.copyfile(saved / path.name, path)
+                    return original_open(path, *args, **kwargs)
+
+                with patch.object(Path, "open", swap):
+                    with self.assertRaisesRegex(refusal, "Stay in Linux"):
+                        publish(esp, obj, sha, True)
+                self.assertEqual((esp / "stage1-job.json").read_bytes(),
+                                 (saved / "stage1-job.json").read_bytes())
+
+    def test_directory_replaced_after_check_never_receives_the_job(self):
+        for writer, publish, refusal in self._writers():
+            with self.subTest(writer=writer), tempfile.TemporaryDirectory() as td:
+                esp = Path(td) / "esp"
+                saved = Path(td) / "saved"
+                _, obj, sha = self.FIXTURES[0]
+                check = AO.refuse_dropped_compression
+
+                def swap(dest, payload):
+                    check(dest, payload)
+                    esp.rename(saved)
+                    esp.mkdir()
+                    dest.write_bytes(b"other volume")
+
+                with patch.object(AO, "refuse_dropped_compression", swap):
+                    with self.assertRaisesRegex(refusal, "Cannot save the job at"):
+                        publish(esp, obj, sha, True)
+                self.assertEqual((esp / "stage1-job.json").read_bytes(), b"other volume")
+                self.assertEqual(list(saved.iterdir()), [])
 
     def test_overlapping_writer_is_busy_and_retries_cleanly(self):
         # Issue #565: a writer paused after its previous-job check must not let

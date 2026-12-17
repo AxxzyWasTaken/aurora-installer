@@ -35,6 +35,7 @@ from pathlib import Path
 import plistlib
 import re
 import secrets
+import stat
 import subprocess
 import sys
 
@@ -806,7 +807,7 @@ def write_stage1_job(
         raise OwnerError(f"Cannot save the job at {dest}. Check the EFI partition and retry. {exc}") from exc
     data = (json.dumps(validated, indent=2, sort_keys=True) + "\n").encode("utf-8")
     with stage1_job_writer_lock(dest_dir) as dfd:
-        refuse_dropped_compression(dest, validated)
+        refuse_dropped_compression(dest, validated, dfd)
         return _publish_stage1_job(dest_dir, data, dfd)
 
 
@@ -897,7 +898,7 @@ def stage1_job_writer_lock(dest_dir: Path):
         os.close(fd)
 
 
-def refuse_dropped_compression(dest: Path, job: dict) -> None:
+def refuse_dropped_compression(dest: Path, job: dict, dfd: int) -> None:
     """Refuse to replace a compressed job for the same object with an uncompressed one.
 
     The previous publication chose compression for this exact object, group and
@@ -907,7 +908,9 @@ def refuse_dropped_compression(dest: Path, job: dict) -> None:
     if job.get("compress") is True:
         return
     try:
-        previous = read_stage1_job(dest)
+        # A temporary mount change can hide the job during just this read.
+        # Use the same directory descriptor as the subsequent rename.
+        previous = read_stage1_job(dest, dir_fd=dfd)
     except (FileNotFoundError, OwnerError):
         # Missing and known-invalid jobs retain the existing behavior.
         return
@@ -927,9 +930,17 @@ def refuse_dropped_compression(dest: Path, job: dict) -> None:
         )
 
 
-def read_stage1_job(path: str | Path) -> dict:
+def read_stage1_job(path: str | Path, *, dir_fd: int | None = None) -> dict:
     """Read and validate a staged ESP username-only job file."""
-    raw = Path(path).read_bytes()
+    if dir_fd is None:
+        raw = Path(path).read_bytes()
+    else:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(Path(path).name, flags, dir_fd=dir_fd)
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError("the existing job is not a regular file")
+            raw = fh.read(65537)
     if len(raw) > 65536:
         raise OwnerError(f"stage1 job {path} is too large")
     try:

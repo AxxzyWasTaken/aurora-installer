@@ -1467,6 +1467,50 @@ class Stage1JobCompressionTests(unittest.TestCase):
                     publish(esp, obj, sha.upper(), True)
                     self.assertIs(AO.read_stage1_job(job)["compress"], True)
 
+    def test_temporary_empty_directory_during_prior_read_cannot_drop_compression(self):
+        for writer, publish, refusal in self._writers():
+            for fixture, obj, digest in self.FIXTURES:
+                with self.subTest(writer=writer, fixture=fixture), tempfile.TemporaryDirectory() as td:
+                    esp = Path(td) / "esp"
+                    saved = Path(td) / "saved"
+                    job = publish(esp, obj, digest, True)
+                    before = job.read_bytes()
+                    inode = job.stat().st_ino
+                    read = AO.read_stage1_job
+
+                    def during_swap(path, **kwargs):
+                        esp.rename(saved)
+                        esp.mkdir()
+                        try:
+                            return read(path, **kwargs)
+                        finally:
+                            esp.rmdir()
+                            saved.rename(esp)
+
+                    with patch.object(AO, "read_stage1_job", during_swap):
+                        with self.assertRaisesRegex(refusal, "--compress"):
+                            publish(esp, obj, digest, False)
+                    self.assertEqual(job.read_bytes(), before)
+                    self.assertEqual(job.stat().st_ino, inode)
+                    publish(esp, obj, digest, True)
+
+    def test_prior_read_refuses_a_symlink_or_pipe(self):
+        for writer, publish, refusal in self._writers():
+            with self.subTest(writer=writer), tempfile.TemporaryDirectory() as td:
+                esp = Path(td) / "esp"
+                esp.mkdir()
+                job = esp / "stage1-job.json"
+                _, obj, digest = self.FIXTURES[0]
+                job.symlink_to("missing")
+                with self.assertRaisesRegex(refusal, "Cannot read the existing"):
+                    publish(esp, obj, digest, False)
+                self.assertTrue(job.is_symlink())
+                job.unlink()
+                os.mkfifo(job)
+                with self.assertRaisesRegex(refusal, "Cannot read the existing"):
+                    publish(esp, obj, digest, False)
+                self.assertTrue(job.is_fifo())
+
     def test_transient_read_error_keeps_previous_job(self):
         import errno
         from unittest.mock import patch
@@ -1477,19 +1521,20 @@ class Stage1JobCompressionTests(unittest.TestCase):
                     job = publish(esp, obj, digest, True)
                     before = job.read_bytes()
                     inode = job.stat().st_ino
-                    original = Path.read_bytes
+                    original = os.open
                     failed = []
 
-                    def one_error(path):
-                        if path == job and not failed:
+                    def one_error(path, flags, *args, **kwargs):
+                        if path == job.name and not failed:
+                            self.assertTrue(os.path.samestat(os.fstat(kwargs["dir_fd"]), esp.stat()))
                             failed.append(path)
                             raise OSError(errno.EIO, "simulated read failure")
-                        return original(path)
+                        return original(path, flags, *args, **kwargs)
 
-                    with patch.object(Path, "read_bytes", one_error):
+                    with patch.object(os, "open", one_error):
                         with self.assertRaisesRegex(refusal, "simulated read failure"):
                             publish(esp, obj, digest, False)
-                    self.assertEqual(failed, [job])
+                    self.assertEqual(failed, [job.name])
                     self.assertEqual(job.read_bytes(), before)
                     self.assertEqual(job.stat().st_ino, inode)
                     self.assertEqual(list(esp.iterdir()), [job])
@@ -1560,8 +1605,8 @@ class Stage1JobCompressionTests(unittest.TestCase):
                 _, obj, sha = self.FIXTURES[0]
                 check = AO.refuse_dropped_compression
 
-                def swap(dest, payload):
-                    check(dest, payload)
+                def swap(dest, payload, dfd):
+                    check(dest, payload, dfd)
                     esp.rename(saved)
                     esp.mkdir()
                     dest.write_bytes(b"other volume")
@@ -1587,8 +1632,8 @@ class Stage1JobCompressionTests(unittest.TestCase):
                         original = AO.refuse_dropped_compression
                         overlapped = []
 
-                        def check_then_overlap(dest, payload):
-                            original(dest, payload)
+                        def check_then_overlap(dest, payload, dfd):
+                            original(dest, payload, dfd)
                             if overlapped:
                                 return
                             with self.assertRaises(second_refusal) as ctx:

@@ -10,7 +10,26 @@ struct RecoveryFailure: Error { let message: String }
     defer { try? manager.removeItem(at: root) }
     let file = root.appendingPathComponent("stage2")
     let limit = (1 << 20) + 1
-    let bundled = Data("aura 1.0.0b21".utf8)
+    // Synthetic Aura load header, a dtc-built tree and a gzip member
+    // containing a 4 KiB test image with the arm64 Image magic.
+    func image(footprint: Int) -> Data {
+      var data = Data(repeating: 0, count: footprint)
+      data.replaceSubrange(0x808..<0x810, with: "AURALOAD".utf8)
+      data[0x810] = 1
+      withUnsafeBytes(of: UInt64(footprint).littleEndian) {
+        data.replaceSubrange(0x818..<0x820, with: $0)
+      }
+      data.replaceSubrange((footprint - 8)..<footprint, with: "STACKBOT".utf8)
+      data.append(
+        Data(
+          base64Encoded:
+            "0A3+7QAAAGsAAAA4AAAAYAAAACgAAAARAAAAEAAAAAAAAAALAAAAKAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAMAAAALAAAAAHRlc3QsYm9hcmQAAAAAAAIAAAAJY29tcGF0aWJsZQAfiwgAAAAAAAL/7cExEQAwCASwt4aALmjAvwY8dOMuSfKn+k0AAACAExag2dMpABAAAA=="
+        )!)
+      return data
+    }
+    let bundled = image(footprint: 0x4000)
+    let updated = image(footprint: 0x8000)
+    let full = image(footprint: limit - (updated.count - 0x8000))
     func refuse(_ url: URL, _ words: String) throws {
       do {
         _ = try RecoveryStage2Check.update(at: url, bundled: bundled, limit: UInt64(limit))
@@ -24,7 +43,17 @@ struct RecoveryFailure: Error { let message: String }
     try refuse(root, "could not be read")
     try Data().write(to: file)
     try refuse(file, "empty")
-    for bytes in [bundled, Data("aura 1.0.0b21.3".utf8), Data(repeating: 1, count: limit)] {
+    for end in [1, 0x81f, 0x7fff, 0x8000, 0x8027, updated.count - 9, updated.count - 1] {
+      try updated.prefix(end).write(to: file)
+      try refuse(file, "incomplete")
+    }
+    for offset in [0x808, 0x81f, 0x7fff, 0x8004, updated.count - 8] {
+      var damaged = updated
+      damaged[offset] ^= 0xff
+      try damaged.write(to: file)
+      try refuse(file, "incomplete")
+    }
+    for bytes in [bundled, updated, updated + Data("display=auto\n".utf8), full] {
       try bytes.write(to: file)
       let installed = try RecoveryStage2Check.update(
         at: file, bundled: bundled, limit: UInt64(limit))
@@ -33,7 +62,7 @@ struct RecoveryFailure: Error { let message: String }
     // The previous descriptor stays open during an atomic replacement.
     let original = try FileHandle(forReadingFrom: file)
     defer { try? original.close() }
-    let expected = Data(repeating: 1, count: limit)
+    let expected = full
     let same = try RecoveryStage2Check.matches(expected, on: original)
     precondition(same)
     let writer = try FileHandle(forWritingTo: file)

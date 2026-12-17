@@ -436,6 +436,22 @@ class RuleTests(unittest.TestCase):
                     result = plan({**good, desktop: dict(good[desktop], candidates=candidates)})
                     self.assertFalse(result['ok'])
                     self.assertIn(desktop, result['detail'])
+                    reason = 'invalid extent' if candidates == [overlap] else 'no plan'
+                    self.assertEqual(result['failed_desktops'], {desktop: reason})
+
+    def test_expected_refusal_only_covers_the_recorded_desktop_and_reason(self):
+        expected = {'cells': {'mac/fresh/arch': {'verdict': 'FAIL', 'failing': ['plan'], 'no_plan': ['kde']}}}
+
+        def compare(failures):
+            plan = dict(conformance.check('plan', False, ''), failed_desktops=failures)
+            cell = dict(machine='mac', mode='fresh', distro='arch', checks=[plan], at_pin='FAIL')
+            return conformance.compare_expected([cell], expected)
+
+        with mock.patch('sys.stderr', new_callable=io.StringIO):
+            self.assertEqual(compare({'kde': 'no plan'}), 0)
+            self.assertEqual(compare({'kde': 'no plan', 'gnome': 'no plan'}), 1)
+            self.assertEqual(compare({'kde': 'invalid extent'}), 1)
+            self.assertEqual(compare({}), 1)
 
     def test_each_planned_extent_must_fit_the_fixture_disk(self):
         machine = MACHINES['neo']

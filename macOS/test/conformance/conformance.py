@@ -635,8 +635,10 @@ def evaluate(machine, mode, distro, dry, context):
     else:
         # Desktop image sizes differ. A valid plan for one cannot cover the others.
         plans = {d: plan_check(machine, mode, result, result['firmware']) for d, result in dry.items()}
-        checks.append(check('plan', all(p['ok'] for p in plans.values()),
-                            '; '.join('%s: %s' % (d, p['detail']) for d, p in plans.items())))
+        failures = {d: p.get('reason', 'invalid extent') for d, p in plans.items() if not p['ok']}
+        plan = check('plan', not failures, '; '.join('%s: %s' % (d, p['detail']) for d, p in plans.items()))
+        plan['failed_desktops'] = failures
+        checks.append(plan)
 
     # 9. One True Recovery step
     expected = ['-nca'] if machine['device_identifier'] == 'apple,j700' else ['-nc']
@@ -775,9 +777,11 @@ def plan_check(machine, mode, result, firmware):
         a = macos['apfs']
         floor = min((c['minimum_install_bytes'] for c in candidates), default=0)
         short = (a['capacity'] - a['free']) + 38_000_000_000 + floor - a['capacity']
-        return check('plan', False, 'no space for a new install: ' + (refused or 'no free or shrinkable space') +
-                     container_summary(macos) + ('; free about %.1f GB more in macOS to fit the smallest install' % (
-                         short / 1e9) if short > 0 else ''))
+        refusal = check('plan', False, 'no space for a new install: ' + (refused or 'no free or shrinkable space') +
+                        container_summary(macos) + ('; free about %.1f GB more in macOS to fit the smallest install' % (
+                            short / 1e9) if short > 0 else ''))
+        refusal['reason'] = 'no plan'
+        return refusal
     # Every offered plan must preserve the fixture partitions, including
     # alternatives that lose the recommendation tie-break.
     kept = [p for p in parts if mode == 'side-by-side' or TYPE_NAMES[p['type']] in (
@@ -1072,6 +1076,14 @@ def compare_expected(cells, expected, strict_distro=False):
             unexpected = failures.difference(baseline['failing'])
             if unexpected:
                 worse.append('%s: new failing checks: %s' % (key, ', '.join(sorted(unexpected))))
+            if 'plan' in failures and 'no_plan' in baseline:
+                plan = next(c for c in cell['checks'] if c['check'] == 'plan')
+                desktops = plan.get('failed_desktops')
+                if not desktops:
+                    worse.append('%s: missing desktop plan failures' % key)
+                for desktop, reason in (desktops or {}).items():
+                    if reason != 'no plan' or desktop not in baseline['no_plan']:
+                        worse.append('%s: %s: %s' % (key, desktop, reason))
         elif RANK[cell['at_pin']] < RANK[want]:
             print('improved: %s: %s, was %s; update fixtures/expected.json' % (key, cell['at_pin'], want))
     for line in worse:

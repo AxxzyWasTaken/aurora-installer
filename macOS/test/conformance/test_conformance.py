@@ -1,12 +1,14 @@
 """Offline checks of the conformance harness: fixture privacy, mode derivation,
 Stage 2 parsing and the plan and verdict rules. No network, no Swift build."""
 import gzip
+import hashlib
 import importlib.util
 import io
 import json
 from pathlib import Path
 import re
 import struct
+import tempfile
 import unittest
 import zipfile
 from unittest import mock
@@ -585,6 +587,50 @@ class PayloadPartTests(unittest.TestCase):
         model = {'payloadDigest': 'sha256:' + 'a' * 64, 'payloadArtifact': {
             'sourceURL': 'x', 'fileName': 'p.zip', 'sizeBytes': 1, 'parts': parts}}
         self.assertEqual(conformance.payload_parts(model), parts)
+
+
+class PayloadDigestTests(unittest.TestCase):
+    part = dict(fileName='image.zip', sourceURL='https://example.invalid/image.zip',
+                sizeBytes=3, sha256='sha256:' + hashlib.sha256(b'old').hexdigest())
+
+    def test_same_name_only_reuses_matching_payload_evidence(self):
+        for change in (dict(sourceURL='https://example.invalid/new.zip'), dict(sizeBytes=4),
+                       dict(sha256='sha256:' + hashlib.sha256(b'new').hexdigest())):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
+                updated = dict(self.part, **change)
+                with mock.patch.object(conformance, 'urlopen', side_effect=[io.BytesIO(b'old'), io.BytesIO(b'new')]) as get:
+                    conformance.verify_parts('desktop', [self.part], directory)
+                    conformance.verify_parts('desktop', [self.part], directory)
+                    self.assertEqual(get.call_count, 1)
+                    conformance.verify_parts('desktop', [updated], directory)
+                    self.assertEqual(get.call_count, 2)
+                self.assertIsNone(conformance.digest_summary([self.part], directory))
+                self.assertEqual(conformance.digest_summary([updated], directory)['ok'], 'sha256' in change)
+
+    def test_legacy_result_and_failed_measurement_are_rechecked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'image.zip.result'
+            path.write_text(json.dumps({'file': 'image.zip', 'ok': True}))
+            self.assertIsNone(conformance.digest_summary([self.part], directory))
+            with mock.patch.object(conformance, 'urlopen', side_effect=[io.BytesIO(b'bad'), io.BytesIO(b'old')]):
+                for expected in (False, True):
+                    conformance.verify_parts('desktop', [self.part], directory)
+                    self.assertEqual(conformance.digest_summary([self.part], directory)['ok'], expected)
+
+    def test_incomplete_results_cannot_hide_a_measured_mismatch(self):
+        missing = dict(self.part, fileName='missing')
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.object(conformance, 'urlopen', return_value=io.BytesIO(b'bad')):
+                conformance.verify_parts('desktop', [self.part], directory)
+            path = Path(directory) / 'image.zip.result'
+            result = json.loads(path.read_text())
+            result['ok'] = True
+            path.write_text(json.dumps(result))
+            summary = conformance.digest_summary([missing, self.part], directory)
+            self.assertFalse(summary['ok'])
+            self.assertIn('image.zip', summary['detail'])
+            path.write_text('{')
+            self.assertIsNone(conformance.digest_summary([self.part], directory))
 
 
 class UrlopenRetryTests(unittest.TestCase):

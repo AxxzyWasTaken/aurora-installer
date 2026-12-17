@@ -1012,15 +1012,10 @@ def main():
                 confined = {name: stage2_contents(z.read(name)) for name in z.namelist()
                             if CONFINED_MEMBER.fullmatch(name)}
             public_state = {url: (lambda r: True if r[0] and r[1] in (size, -1) else r)(public(url)) for url, size in parts}
-            digest = None
+            artifacts = payload_parts(model)
             if args.verify_digests:
-                verify_parts(profile, payload_parts(model), args.digests)
-            if args.digests:
-                results = [json.loads((Path(args.digests) / (p['fileName'] + '.result')).read_text())
-                           for p in payload_parts(model) if (Path(args.digests) / (p['fileName'] + '.result')).exists()]
-                if len(results) == len(payload_parts(model)):
-                    bad = [r['file'] for r in results if not r['ok']]
-                    digest = {'ok': not bad, 'detail': 'digest mismatch: ' + ', '.join(bad) if bad else 'all part digests match'}
+                verify_parts(profile, artifacts, args.digests)
+            digest = digest_summary(artifacts, args.digests) if args.digests else None
             source = model.get('evidenceRevision', '')
             run = re.search(r'(\d+)$', source)
             image = json.loads(fetch('https://api.github.com/repos/aurora-silicon/%s/actions/runs/%s' % (repo, run.group(1)),
@@ -1108,12 +1103,36 @@ def payload_parts(model):
                                       'sizeBytes': artifact['sizeBytes'], 'sha256': model['payloadDigest']}]
 
 
+def cached_digest(part, directory):
+    """Return a measured match, mismatch, or None for missing or stale evidence."""
+    path = Path(directory) / (part['fileName'] + '.result')
+    try:
+        result = json.loads(path.read_text())
+    except (FileNotFoundError, ValueError):
+        return None
+    if not isinstance(result, dict) or (
+            result.get('file') != part['fileName'] or result.get('sourceURL') != part['sourceURL']
+            or result.get('expected') != part['sha256'] or result.get('expected_bytes') != part['sizeBytes']):
+        return None
+    return result.get('sha256') == part['sha256'] and result.get('bytes') == part['sizeBytes']
+
+
+def digest_summary(parts, directory):
+    results = [(p['fileName'], cached_digest(p, directory)) for p in parts]
+    bad = [name for name, ok in results if ok is False]
+    if bad:
+        return {'ok': False, 'detail': 'digest mismatch: ' + ', '.join(bad)}
+    if not results or any(ok is None for _, ok in results):
+        return None
+    return {'ok': True, 'detail': 'all part digests match'}
+
+
 def verify_parts(profile, parts, directory):
     """Stream each payload part once and record whether it matches the catalog."""
     Path(directory).mkdir(parents=True, exist_ok=True)
     for part in parts:
         out = Path(directory) / (part['fileName'] + '.result')
-        if out.exists():
+        if cached_digest(part, directory):
             continue
         digest, count = hashlib.sha256(), 0
         with urlopen(part['sourceURL'], timeout=300) as response:
@@ -1125,6 +1144,7 @@ def verify_parts(profile, parts, directory):
                 count += len(block)
         got = 'sha256:' + digest.hexdigest()
         out.write_text(json.dumps({'profile': profile, 'file': part['fileName'], 'bytes': count, 'sha256': got,
+                                   'sourceURL': part['sourceURL'],
                                    'expected': part['sha256'], 'expected_bytes': part['sizeBytes'],
                                    'ok': got == part['sha256'] and count == part['sizeBytes']}))
 

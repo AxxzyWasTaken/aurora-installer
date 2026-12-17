@@ -119,7 +119,10 @@ def aura_labels(version, commit, cache, *, stage2=False):
         # Stage 2 patch releases keep the base VERSION in the source tree.
         # Accept only a numeric patch tag on the exact pinned commit.
         patch = re.compile('v' + re.escape(version) + r'\.[0-9]+')
-        labels.extend(name[1:] for name in names if patch.fullmatch(name))
+        for name in names:
+            if patch.fullmatch(name):
+                # Debian appends the pinned short commit to the upstream package version.
+                labels.extend((name[1:], '%s-g%s' % (name[1:], commit[:8])))
     return labels
 
 

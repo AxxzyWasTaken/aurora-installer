@@ -1425,5 +1425,99 @@ class Stage1JobCompressionTests(unittest.TestCase):
                 self.assertIs(AO.read_stage1_job(job)["compress"], False)
 
 
+    def test_overlapping_writer_is_busy_and_retries_cleanly(self):
+        # Issue #565: a writer paused after its previous-job check must not let
+        # another writer publish underneath it. Cover both writer orders.
+        from unittest.mock import patch
+        writers = self._writers()
+        for first_name, first, first_refusal in writers:
+            for second_name, second, second_refusal in writers:
+                for fixture, obj, sha in self.FIXTURES:
+                    with self.subTest(first=first_name, second=second_name, fixture=fixture), \
+                            tempfile.TemporaryDirectory() as td:
+                        esp = Path(td) / "esp"
+                        job = first(esp, obj, sha, False)
+                        original = AO.refuse_dropped_compression
+                        overlapped = []
+
+                        def check_then_overlap(dest, payload):
+                            original(dest, payload)
+                            if overlapped:
+                                return
+                            with self.assertRaises(second_refusal) as ctx:
+                                second(esp, obj, sha, True)
+                            overlapped.append(str(ctx.exception))
+
+                        with patch.object(AO, "refuse_dropped_compression", check_then_overlap):
+                            first(esp, obj, sha, False)
+                        self.assertEqual(len(overlapped), 1)
+                        self.assertIn("Another Stage 1 job writer", overlapped[0])
+                        self.assertIn("not changed", overlapped[0])
+                        # The busy writer reported no success; the job is the first writer's.
+                        self.assertIs(AO.read_stage1_job(job)["compress"], False)
+                        self.assertEqual(sorted(p.name for p in esp.iterdir()), ["stage1-job.json"])
+
+                        # A fresh retry succeeds, and later omission is refused.
+                        second(esp, obj, sha, True)
+                        self.assertIs(AO.read_stage1_job(job)["compress"], True)
+                        before = job.read_bytes()
+                        with self.assertRaisesRegex(first_refusal, "--compress"):
+                            first(esp, obj, sha, False)
+                        self.assertEqual(job.read_bytes(), before)
+
+    def test_lock_is_released_after_a_failed_publication(self):
+        import errno
+        from unittest.mock import patch
+        for writer, publish, refusal in self._writers():
+            for fixture, obj, sha in self.FIXTURES:
+                with self.subTest(writer=writer, fixture=fixture), tempfile.TemporaryDirectory() as td:
+                    esp = Path(td) / "esp"
+                    job = publish(esp, obj, sha, False)
+                    before = job.read_bytes()
+
+                    def failing_replace(*args, **kwargs):
+                        raise OSError(errno.EIO, "simulated replace failure")
+
+                    with patch.object(AO.os, "replace", failing_replace):
+                        with self.assertRaises(Exception) as ctx:
+                            publish(esp, obj, sha, True)
+                    self.assertIn("simulated replace failure", str(ctx.exception))
+                    self.assertEqual(job.read_bytes(), before)
+                    self.assertEqual(sorted(p.name for p in esp.iterdir()), ["stage1-job.json"])
+                    # The failed writer released the lock: the next one is not busy.
+                    publish(esp, obj, sha, True)
+                    self.assertIs(AO.read_stage1_job(job)["compress"], True)
+
+    def test_writer_in_another_process_holds_the_lock(self):
+        holder = (
+            "import fcntl, os, sys\n"
+            "fd = os.open(sys.argv[1], os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))\n"
+            "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "print('held', flush=True)\n"
+            "sys.stdin.read()\n"
+        )
+        for writer, publish, refusal in self._writers():
+            with self.subTest(writer=writer), tempfile.TemporaryDirectory() as td:
+                esp = Path(td) / "esp"
+                obj, sha = self.FIXTURES[0][1], self.FIXTURES[0][2]
+                job = publish(esp, obj, sha, False)
+                before = job.read_bytes()
+                proc = subprocess.Popen(
+                    [sys.executable, "-c", holder, str(esp)],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                )
+                try:
+                    self.assertEqual(proc.stdout.readline().strip(), "held")
+                    with self.assertRaisesRegex(refusal, "Another Stage 1 job writer"):
+                        publish(esp, obj, sha, True)
+                    self.assertEqual(job.read_bytes(), before)
+                finally:
+                    proc.stdin.close()
+                    proc.wait(timeout=30)
+                    proc.stdout.close()
+                publish(esp, obj, sha, True)
+                self.assertIs(AO.read_stage1_job(job)["compress"], True)
+
+
 if __name__ == "__main__":
     unittest.main()

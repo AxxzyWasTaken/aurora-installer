@@ -24,7 +24,10 @@ transmits macOS passwords or authentication secrets.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from dataclasses import dataclass
+import errno
+import fcntl
 from datetime import datetime, timezone
 import json
 import os
@@ -796,24 +799,58 @@ def write_stage1_job(
 
     dest_dir = Path(esp_dir)
     dest = dest_dir / "stage1-job.json"
-    refuse_dropped_compression(dest, validated)
     dest_dir.mkdir(parents=True, exist_ok=True)
-    tmp = dest_dir / f".stage1-job.json.tmp.{os.getpid()}"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(validated, fh, indent=2, sort_keys=True)
-            fh.write("\n")
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, dest)
-    except Exception:
+    with stage1_job_writer_lock(dest_dir):
+        refuse_dropped_compression(dest, validated)
+        tmp = dest_dir / f".stage1-job.json.tmp.{os.getpid()}"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
         try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(validated, fh, indent=2, sort_keys=True)
+                fh.write("\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, dest)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
     return dest
+
+
+@contextmanager
+def stage1_job_writer_lock(dest_dir: Path):
+    """Hold an exclusive lock on the job directory while one writer publishes.
+
+    The lock is on the directory, not the job file: os.replace() swaps the job
+    inode, so a lock on the old file would not stop a second writer. A writer
+    that finds the lock held stops with the existing job unchanged and can retry.
+    Closing the descriptor releases the lock, also after an error.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    try:
+        fd = os.open(dest_dir, flags)
+    except OSError as exc:
+        raise OwnerError(
+            f"Cannot open the Stage 1 job directory {dest_dir}: {exc}. No job was written."
+        ) from exc
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno in (errno.EWOULDBLOCK, errno.EAGAIN):
+                raise OwnerError(
+                    f"Another Stage 1 job writer is using {dest_dir}. "
+                    "The existing job was not changed. Retry when it has finished."
+                ) from exc
+            raise OwnerError(
+                f"Cannot lock the Stage 1 job directory {dest_dir}: {exc}. No job was written."
+            ) from exc
+        yield
+    finally:
+        os.close(fd)
 
 
 def refuse_dropped_compression(dest: Path, job: dict) -> None:

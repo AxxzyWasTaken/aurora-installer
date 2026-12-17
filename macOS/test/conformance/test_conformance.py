@@ -183,6 +183,62 @@ class Stage2Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Aura'):
             conformance.check_uefi_archive(archive(blob.replace(b'aura_ver', b'no_label')), models)
 
+    def test_uefi_archive_requires_the_whole_compressed_member(self):
+        aura = b'##aura_ver##1.0.0b21\0STACKBOT'
+        tree = gzip.compress(fdt('apple,j514c'))
+        uboot = gzip.compress(bytes(0x38) + b'ARM\x64U-Boot 2026.07')
+
+        def verify(data):
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, 'w') as archive:
+                archive.writestr('esp/m1n1/boot.bin', data)
+            conformance.check_uefi_archive(stream, ['apple,j514c'])
+
+        verify(aura + tree + uboot)
+        with self.assertRaisesRegex(ValueError, 'STACKBOT'):
+            verify(tree + uboot)
+        with self.assertRaisesRegex(ValueError, 'gzip'):
+            verify(aura + tree + uboot[:-1] + bytes([uboot[-1] ^ 1]))
+        for missing in range(1, 9):
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, 'gzip'):
+                verify(aura + tree + uboot[:-missing])
+
+    def test_stage2_rejects_incomplete_device_trees(self):
+        aura = b'##aura_ver##1.0.0b21\0STACKBOT'
+        tree = fdt('apple,j514c')
+        for data in (tree[:-1], gzip.compress(tree[:-1]), tree[:4] + bytes(4)):
+            with self.subTest(length=len(data)), self.assertRaisesRegex(ValueError, 'device tree'):
+                conformance.stage2_contents(aura + data)
+
+    def test_stage2_rejects_property_outside_structure(self):
+        aura = b'##aura_ver##1.0.0b21\0STACKBOT'
+        tree = fdt('apple,j514c')
+        # The first property starts at offset 48, its value at 60.
+        end = int.from_bytes(tree[12:16], 'big')
+        for bad in (tree[:52] + struct.pack('>I', end - 60) + tree[56:],
+                    tree[:52] + struct.pack('>I', end - 60 + 1) + tree[56:],
+                    tree[:52] + struct.pack('>I', 4096) + tree[56:],
+                    tree[:36] + struct.pack('>I', 16) + tree[40:]):
+            for data in (bad, gzip.compress(bad)):
+                with self.subTest(size=len(data)), self.assertRaisesRegex(ValueError, 'device tree'):
+                    conformance.stage2_contents(aura + data)
+
+    def test_stage2_bounds_property_names_by_the_strings_block(self):
+        aura = b'##aura_ver##1.0.0b21\0STACKBOT'
+        tree = fdt('apple,j514c')
+
+        def field(offset, value):
+            return tree[:offset] + struct.pack('>I', value) + tree[offset + 4:]
+
+        for bad in (field(32, 10), field(32, 4096), field(56, 11), field(36, 41)):
+            for data in (bad, gzip.compress(bad)):
+                with self.subTest(size=len(data)), self.assertRaisesRegex(ValueError, 'device tree'):
+                    conformance.stage2_contents(aura + data)
+        # Version 16 has no structure block size field.
+        older = field(20, 16)
+        older = older[:36] + bytes(4) + older[40:]
+        self.assertEqual(conformance.stage2_contents(aura + older), conformance.stage2_contents(aura + tree))
+
     def test_reads_device_trees_uboot_and_version(self):
         uboot = bytearray(0x100)
         uboot[0x38:0x3c] = b'ARM\x64'
@@ -195,6 +251,28 @@ class Stage2Tests(unittest.TestCase):
 
 
 class RuleTests(unittest.TestCase):
+    def test_known_plan_failure_does_not_hide_other_at_pin_failures(self):
+        expected = {'cells': {'mac/fresh/arch': {'verdict': 'FAIL', 'failing': ['plan']}}}
+        plan = conformance.check('plan', False, '')
+        other = conformance.check('supported', False, '')
+        published = conformance.check('image', False, '', scope='published')
+        distro = conformance.check('branch pins', False, '', scope='distro')
+
+        def compare(checks, strict=False):
+            cell = dict(machine='mac', mode='fresh', distro='arch', checks=checks,
+                        at_pin=conformance.verdict(checks, at_pin=True, strict_distro=strict))
+            return conformance.compare_expected([cell], expected, strict_distro=strict)
+
+        with mock.patch('sys.stderr', new_callable=io.StringIO) as errors:
+            self.assertEqual(compare([plan, published, distro]), 0)
+            self.assertEqual(compare([plan, published], strict=True), 0)
+            self.assertEqual(compare([plan, other]), 1)
+            self.assertEqual(compare([other]), 1)
+            self.assertEqual(compare([plan, distro], strict=True), 1)
+            self.assertEqual(errors.getvalue().count('mac/fresh/arch: new failing checks: supported'), 2)
+            self.assertIn('new failing checks: branch pins', errors.getvalue())
+
+
     def test_published_checks_do_not_change_the_at_pin_verdict(self):
         checks = [conformance.check('stage1', True, ''),
                   conformance.check('published stage1', False, '', scope='published')]
@@ -327,6 +405,95 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(checks['distro parity']['scope'], 'distro')
         self.assertTrue(checks['published image pins']['ok'])
         self.assertEqual(checks['published image pins']['scope'], 'published')
+
+    def test_missing_firmware_is_reported_for_any_desktop(self):
+        machine, dry, context = self.boot_fixture()
+        for desktop in dry:
+            with self.subTest(desktop=desktop):
+                refused = dict(dry[desktop], firmware=None, firmware_error='no match')
+                checks = conformance.evaluate(machine, 'fresh', 'arch', {**dry, desktop: refused}, context)
+                self.assertEqual(checks[-1]['check'], 'stub firmware')
+                self.assertFalse(checks[-1]['ok'])
+                self.assertIn(desktop + ': no stub firmware: no match', checks[-1]['detail'])
+
+    def test_partition_plan_checks_each_desktop(self):
+        machine, dry, context = self.boot_fixture()
+        macos = conformance.macos_partition(machine['disk']['partitions'])
+        start = macos['offset'] + macos['size']
+        free = {'kind': 'free', 'source': 'gap', 'length_bytes': 40 << 30,
+                'plan': {'offset_bytes': start, 'length_bytes': 30 << 30}}
+        good = {d: dict(entry, candidates=[free]) for d, entry in dry.items()}
+
+        def plan(results):
+            checks = conformance.evaluate(machine, 'fresh', 'arch', results, context)
+            return next(c for c in checks if c['check'] == 'plan')
+
+        self.assertTrue(plan(good)['ok'])
+        overlap = dict(free, plan=dict(free['plan'], offset_bytes=start - 4096))
+        for desktop in good:
+            for candidates in ([], [overlap], [{'kind': 'repair', 'plan': {}}]):
+                with self.subTest(desktop=desktop, candidates=candidates):
+                    result = plan({**good, desktop: dict(good[desktop], candidates=candidates)})
+                    self.assertFalse(result['ok'])
+                    self.assertIn(desktop, result['detail'])
+                    reason = 'invalid extent' if candidates == [overlap] else 'no plan'
+                    self.assertEqual(result['failed_desktops'], {desktop: reason})
+
+    def test_expected_refusal_only_covers_the_recorded_desktop_and_reason(self):
+        expected = {'cells': {'mac/fresh/arch': {'verdict': 'FAIL', 'failing': ['plan'], 'no_plan': ['kde']}}}
+
+        def compare(failures):
+            plan = dict(conformance.check('plan', False, ''), failed_desktops=failures)
+            cell = dict(machine='mac', mode='fresh', distro='arch', checks=[plan], at_pin='FAIL')
+            return conformance.compare_expected([cell], expected)
+
+        with mock.patch('sys.stderr', new_callable=io.StringIO):
+            self.assertEqual(compare({'kde': 'no plan'}), 0)
+            self.assertEqual(compare({'kde': 'no plan', 'gnome': 'no plan'}), 1)
+            self.assertEqual(compare({'kde': 'invalid extent'}), 1)
+            self.assertEqual(compare({}), 1)
+
+    def test_each_planned_extent_must_fit_the_fixture_disk(self):
+        machine = MACHINES['neo']
+        disk = machine['disk']
+        macos = conformance.macos_partition(disk['partitions'])
+        end = macos['offset'] + macos['size']
+        gib = 1 << 30
+
+        def free(start, length, source):
+            return dict(kind='free', source=source, length_bytes=length, offset_bytes=start,
+                        plan=dict(offset_bytes=start, length_bytes=length))
+
+        best = free(end, 40 * gib, 'gap')
+        resize = dict(kind='resize', source='macOS', length_bytes=macos['size'],
+                      minimum_container_bytes=macos['size'] - 20 * gib,
+                      plan=dict(offset_bytes=end - 20 * gib, length_bytes=20 * gib))
+
+        def check(*choices):
+            return conformance.plan_check(machine, 'fresh', {'candidates': choices}, {'stub_bytes': gib})
+
+        self.assertTrue(check(best, resize)['ok'])
+        self.assertTrue(check(best, dict(kind='resize', plan_error='refused'))['ok'])
+        for bad in (free(end - 4096, 20 * gib, 'overlap'), free(disk['size'], 20 * gib, 'outside'),
+                    dict(resize, minimum_container_bytes=resize['minimum_container_bytes'] + 4096),
+                    dict(resize, plan=dict(resize['plan'], offset_bytes=end + 40 * gib))):
+            for choices in ((best, bad), (bad, best)):
+                with self.subTest(choices=choices):
+                    result = check(*choices)
+                    self.assertFalse(result['ok'])
+                    self.assertIn(bad['source'], result['detail'])
+
+    def test_plan_may_use_removed_space_only_in_fresh_mode(self):
+        machine = MACHINES['neo']
+        kept = next(p for p in machine['disk']['partitions'] if p['index'] == 3)
+        free = dict(kind='free', source='gap', offset_bytes=kept['offset'], length_bytes=30 << 30,
+                    plan=dict(offset_bytes=kept['offset'], length_bytes=30 << 30))
+        result = {'candidates': [free]}
+        firmware = {'stub_bytes': 1 << 30}
+        self.assertTrue(conformance.plan_check(machine, 'fresh', result, firmware)['ok'])
+        refusal = conformance.plan_check(machine, 'side-by-side', result, firmware)
+        self.assertFalse(refusal['ok'])
+        self.assertIn('overlaps kept partition 3', refusal['detail'])
 
     def test_plan_that_overlaps_a_kept_partition_fails(self):
         machine = MACHINES['m2']

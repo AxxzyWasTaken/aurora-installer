@@ -6,8 +6,7 @@
   @testable import AuroraAppleInstallerTrustCore
 
   /// A release installed twice on one disk gives two partitions each of its
-  /// IDs. The installer refuses before its first disk change, by the same
-  /// rules as the initrd's check.
+  /// IDs. The installer refuses before its first disk change.
   final class NativeSharedImageIDTests: XCTestCase, @unchecked Sendable {
     // The Omarchy alpha.3 payload's ESP serial; the UUIDs are made up.
     static let espSerial: UInt32 = 0xF4E4_C475
@@ -218,13 +217,27 @@
         ])
     }
 
-    func testAnotherMemberOfAClaimedRootHasItsOwnDeviceUUIDAndIsAllowed() throws {
-      // `aurora-whole-disk claim` adds a second Btrfs device: one filesystem
-      // UUID, two device UUIDs. The initrd lets it boot, so this does too.
-      XCTAssertEqual(
-        try refuse([
-          "disk0s6": Self.btrfs(fsid: Self.rootFSID, device: Self.otherUUID, devices: 2)
-        ]), ["disk0s4", "disk0s5", "disk0s6"])
+    func testAMovedRootOrRemainingMemberIsRefusedEvenWithANewDeviceUUID() {
+      // A claim can leave just the new device or both members of the root.
+      for devices: UInt64 in [1, 2] {
+        assertRefused(
+          ["disk0s6": Self.btrfs(fsid: Self.rootFSID, device: Self.otherUUID, devices: devices)],
+          [
+            .init(
+              identifier: "disk0s6", bytes: 120_000_000_000, role: .root,
+              id: "de2f9a97-5c3b-4a21-8f6e-1d2c3b4a5f02"
+                + " (UUID_SUB 11111111-2222-4333-8444-555555555504)")
+          ])
+      }
+    }
+
+    func testAnUnrelatedFATPartitionDoesNotMatchAMissingRootUUID() {
+      var payload = Self.payload
+      payload.root = nil
+      XCTAssertNoThrow(
+        try NativeSharedImageIDs.refuse(
+          payload, partitions: Self.disk, skipping: Self.approved
+        ) { $0.identifier == "disk0s4" ? .fat(serial: 0x0BAD_F00D) : nil })
     }
 
     func testAnExt4RootCopyIsRefused() {

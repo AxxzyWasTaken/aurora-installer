@@ -120,9 +120,8 @@
   /// Refuses a fresh installation before its first disk change when a
   /// partition already carries this payload's IDs. Each payload build has
   /// fixed IDs: the ESP's FAT serial is the metadata's `volume_id`, and
-  /// boot.img and root.img are written as they are. The rules match the
-  /// initrd's check (aurora-platform `aurora_refuse_shared_ids`), so both
-  /// agree on what is a copy.
+  /// boot.img and root.img are written as they are. Unlike the initrd, a fresh
+  /// install has no existing Btrfs members outside its approved space.
   enum NativeSharedImageIDs {
     struct Payload: Equatable, Sendable {
       var esp: UInt32?
@@ -182,10 +181,9 @@
     /// Throws when a partition outside `skipping` carries one of the
     /// payload's IDs:
     /// - a FAT filesystem with the ESP's serial;
-    /// - any filesystem with Boot's UUID;
-    /// - Root's filesystem: for Btrfs, its UUID and its device UUID too.
-    ///   A root that `aurora-whole-disk claim` spread over two partitions
-    ///   shares the UUID, but each member has its own device UUID.
+    /// - any filesystem with Boot's or Root's UUID.
+    /// Moving a Btrfs root with `aurora-whole-disk claim` changes its device
+    /// UUID but keeps the filesystem UUID used by /dev/disk/by-uuid.
     /// Partitions inside `skipping` are this job's own, made by an earlier
     /// run that a retry continues. macOS containers are never read.
     static func refuse(
@@ -203,7 +201,7 @@
           role = .efi
         } else if let uuid = found.uuid, uuid == payload.boot?.uuid {
           role = .boot
-        } else if found == payload.root {
+        } else if let uuid = found.uuid, uuid == payload.root?.uuid {
           role = .root
         } else {
           continue

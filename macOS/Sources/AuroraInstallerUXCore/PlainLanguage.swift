@@ -975,15 +975,16 @@
       }
 
       if retryRecoveryAvailable {
-        // An interrupted download or a full macOS volume says so; Try again
-        // continues from the last completed step once that is fixed.
+        // Keep the specific cause and remedy when the person needs to
+        // fix something before choosing Try again.
         if case .engineFailed(let notice) = error as? EngineXPCSubmissionError,
           notice.reason == .networkUnavailable || notice.reason == .macOSSpaceRequired
+            || notice.reason == .earlierInstallationPresent
         {
-          let network = engineFailure(notice, technicalDetail: technical)
+          let display = engineFailure(notice, technicalDetail: technical)
           return FailureDisplay(
-            headline: network.headline, plainDetail: network.plainDetail,
-            technicalDetail: network.technicalDetail, remedy: network.remedy,
+            headline: display.headline, plainDetail: display.plainDetail,
+            technicalDetail: display.technicalDetail, remedy: display.remedy,
             retryRecoveryAvailable: true)
         }
         return FailureDisplay(

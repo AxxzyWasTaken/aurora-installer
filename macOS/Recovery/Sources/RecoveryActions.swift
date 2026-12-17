@@ -1328,8 +1328,9 @@ extension RecoveryActions {
         if fm.fileExists(atPath: marker.path) {
           try RecoveryFileTransaction.write(Data(contentsOf: marker), to: disabledMarker)
           try fm.removeItem(at: marker)
-          try RecoveryFileTransaction.flushDirectory(volume)
         }
+        // A previous attempt may have removed the marker but stopped before flushing it.
+        try RecoveryFileTransaction.flushDirectory(volume)
         try RecoveryFileTransaction.write(
           JSONSerialization.data(
             withJSONObject: completed, options: [.prettyPrinted, .sortedKeys]), to: receipt)

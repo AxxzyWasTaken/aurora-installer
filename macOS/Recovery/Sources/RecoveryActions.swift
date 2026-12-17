@@ -1206,7 +1206,7 @@ extension RecoveryActions {
   static let stubStage1Path = "Finish Installation.app/Contents/Resources/boot.bin"
   static let stubStage1MachOPath = "Finish Installation.app/Contents/Resources/boot.macho"
 
-  /// A Stage 1 the macOS installer staged that isn't enrolled yet.
+  /// A staged Stage 1 that still needs enrollment or cleanup.
   static func pendingStage1Update() -> Stage1Reenrollment? {
     guard recovering, let config = try? configuration.get() else { return nil }
     return Stage1Reenrollment.pending(
@@ -1287,7 +1287,9 @@ extension RecoveryActions {
     let stage1Path = operation.appendingPathComponent("stage1")
     let marker = volume.appendingPathComponent(".IAPhysicalMedia")
     let disabledMarker = volume.appendingPathComponent("IAPhysicalMedia-disabled.plist")
+    let completed = update.receipt(after: record, stage2SHA256: hash(stage2))
     try Stage1ReenrollmentRunner.run(
+      finishOnly: update.finishOnly,
       stage: {
         try stageStage1(enrolledStage1, mode: mode, at: stage1Path)
       },
@@ -1305,10 +1307,14 @@ extension RecoveryActions {
       },
       record: {
         progress(0.85, "Finishing the update")
-        try RecoveryFileTransaction.write(
-          JSONSerialization.data(
-            withJSONObject: update.receipt(after: record, stage2SHA256: hash(stage2)),
-            options: [.prettyPrinted, .sortedKeys]), to: receipt)
+        // Keep the update discoverable until the stub copies and launcher are durable.
+        if !update.finishOnly {
+          var pending = completed
+          pending["stage1CleanupPending"] = true
+          try RecoveryFileTransaction.write(
+            JSONSerialization.data(
+              withJSONObject: pending, options: [.prettyPrinted, .sortedKeys]), to: receipt)
+        }
         // A later Reset compares these with the payload's Stage 1.
         try RecoveryFileTransaction.write(raw, to: volume.appendingPathComponent(stubStage1Path))
         try RecoveryFileTransaction.write(
@@ -1324,6 +1330,9 @@ extension RecoveryActions {
           try fm.removeItem(at: marker)
           try RecoveryFileTransaction.flushDirectory(volume)
         }
+        try RecoveryFileTransaction.write(
+          JSONSerialization.data(
+            withJSONObject: completed, options: [.prettyPrinted, .sortedKeys]), to: receipt)
       })
     try? fm.removeItem(at: stage1Path)
     InstallerLog.shared.append(

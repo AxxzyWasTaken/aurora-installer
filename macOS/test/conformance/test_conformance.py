@@ -331,12 +331,13 @@ class RuleTests(unittest.TestCase):
             'profiles': {'arch': {d: {'enabled': {'apple,j700'}, 'verified': True, 'payload': payload}
                                   for d in conformance.DESKTOPS}},
             'branches': {'arch': {'aura': '56299352d9f4e4569de188700ead26544a2b37b4', 'u_boot': pin_uboot}},
-            'built': {'arch': {'aura': pin_aura, 'u_boot': pin_uboot}},
             'parity': {'lagging': {'arch': 'aura 56299352d9f4 is 95 commits behind fedora 5a244b5bcbaf'}},
             'kernels': {'arch': {'commit': '9125b3147583', 'has_board': {'apple,j700': True}, 'ok': True,
                                  'detail': 'kernel 9125b3147583 has %(board)s'}},
             'stage1_caution': {},
         }
+        for profile in context['profiles']['arch'].values():
+            profile['sources'] = {'aura': pin_aura, 'u_boot': pin_uboot}
         return machine, dry, context
 
     def test_independent_checkout_requires_an_immutable_aura_ref(self):
@@ -350,6 +351,22 @@ class RuleTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 conformance.stage2_pin(bad, gitlink)
 
+    def test_published_pins_cover_every_desktop(self):
+        for desktop in conformance.DESKTOPS:
+            for field in ('aura_stage1', 'aura', 'u_boot', None):
+                with self.subTest(desktop=desktop, field=field):
+                    machine, dry, context = self.boot_fixture()
+                    profile = context['profiles']['arch'][desktop]
+                    if field:
+                        profile['sources'][field] = 'bad'
+                    else:
+                        profile['sources'] = None
+                    checks = conformance.evaluate(machine, 'fresh', 'arch', dry, context)
+                    result = next(c for c in checks if c['check'] == 'published image pins')
+                    self.assertFalse(result['ok'])
+                    self.assertIn(desktop, result['detail'])
+                    self.assertNotIn(result, conformance.at_pin_checks(checks, True))
+
     def test_distinct_stage_pins(self):
         machine, dry, context = self.boot_fixture()
         pins = context['pins']
@@ -359,7 +376,8 @@ class RuleTests(unittest.TestCase):
             'aura': {'commit': stage2, 'extra_sources': {'aura-stage1': {'commit': pins['aura']}}},
             'uboot-aurora': {'commit': pins['u_boot']},
         })
-        context['built']['arch'] = sources
+        for profile in context['profiles']['arch'].values():
+            profile['sources'] = sources
         context['branches']['arch'] = dict(sources)
         payload = next(iter(context['profiles']['arch'].values()))['payload']
         normal = payload['stage2']['j700ap']
@@ -380,7 +398,7 @@ class RuleTests(unittest.TestCase):
             with self.subTest(check=key):
                 self.assertTrue(checks[key])
         normal['versions'], payload['stage1_versions'] = payload['stage1_versions'], normal['versions']
-        context['built']['arch']['aura_stage1'] = stage2
+        sources['aura_stage1'] = stage2
         context['branches']['arch']['aura'] = pins['aura']
         checks = results()
         self.assertFalse(checks['published stage1'])
@@ -587,6 +605,22 @@ class PayloadPartTests(unittest.TestCase):
         model = {'payloadDigest': 'sha256:' + 'a' * 64, 'payloadArtifact': {
             'sourceURL': 'x', 'fileName': 'p.zip', 'sizeBytes': 1, 'parts': parts}}
         self.assertEqual(conformance.payload_parts(model), parts)
+
+
+class CatalogEvidenceTests(unittest.TestCase):
+    def test_only_share_matching_enabled_payloads(self):
+        first = dict(deviceIdentifier='a', status='enabled', payloadArtifact={'parts': [1]},
+                     metadataArtifact={'sourceURL': 'url'}, payloadDigest='p', metadataDigest='m', evidenceRevision='r')
+        second = dict(first, deviceIdentifier='b')
+        disabled = dict(status='disabled', deviceIdentifier='c')
+        self.assertEqual(conformance.shared_model([disabled, first, second], 'sample'), first)
+        for key in ('payloadArtifact', 'metadataArtifact', 'payloadDigest', 'metadataDigest', 'evidenceRevision'):
+            other = dict(second, **{key: 'changed'})
+            for models in ([first, other], [other, first]):
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                    conformance.shared_model(models, 'sample')
+        with self.assertRaisesRegex(ValueError, 'no enabled'):
+            conformance.shared_model([disabled], 'sample')
 
 
 class PayloadDigestTests(unittest.TestCase):

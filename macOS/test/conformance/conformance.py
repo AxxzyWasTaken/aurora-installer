@@ -260,6 +260,20 @@ class RemoteZip:
 
 # ---------------------------------------------------------------- catalogs
 
+def shared_model(models, profile):
+    """A single archive and metadata file can represent only matching enabled models."""
+    enabled = [m for m in models if m['status'] == 'enabled']
+    if not enabled:
+        raise ValueError('%s: no enabled models' % profile)
+    first = enabled[0]
+    for model in enabled[1:]:
+        for key in ('payloadArtifact', 'payloadDigest', 'metadataArtifact', 'metadataDigest', 'evidenceRevision'):
+            if model.get(key) != first.get(key):
+                raise ValueError('%s: cannot share %s between %s and %s' % (
+                    profile, key, first['deviceIdentifier'], model['deviceIdentifier']))
+    return first
+
+
 def load_catalog(base, profile, cache, trust_root=None):
     """Fetch and authenticate a profile's signed catalog with the app's trust root
     (or, for a simulated catalog set, the root named by --trust-root)."""
@@ -586,11 +600,12 @@ def evaluate(machine, mode, distro, dry, context):
         checks.extend(confined_stage2_checks(machine, dry, profiles, stage2_labels))
 
     # 5. U-Boot and aura pins: the distro branch, and the published image's sources
-    branch, built = context['branches'][distro], context['built'][distro]
     stage2 = pins.get('aura_stage2', pins['aura'])
-    for label, sources, scope in (('branch', branch, 'distro'), ('published image', built, 'published')):
+    matched = 'Stage 1 %s, Stage 2 %s and U-Boot %s' % (pins['aura'][:12], stage2[:12], pins['u_boot'][:12])
+
+    def pin_problems(sources):
         if sources is None:
-            continue
+            return ['missing image source revision']
         problems = []
         if sources['u_boot'] != pins['u_boot']:
             problems.append('U-Boot %s, pin %s' % ((sources['u_boot'] or '?')[:12], pins['u_boot'][:12]))
@@ -599,9 +614,14 @@ def evaluate(machine, mode, distro, dry, context):
             problems.append('Stage 1 %s, pin %s' % ((stage1 or '?')[:12], pins['aura'][:12]))
         if sources['aura'] != stage2:
             problems.append('Stage 2 %s, pin %s' % ((sources['aura'] or '?')[:12], stage2[:12]))
-        checks.append(check(label + ' pins', not problems, '; '.join(problems) or
-                            'Stage 1 %s, Stage 2 %s and U-Boot %s' % (
-                                pins['aura'][:12], stage2[:12], pins['u_boot'][:12]), scope=scope))
+        return problems
+
+    branch = context['branches'][distro]
+    if branch is not None:
+        problems = pin_problems(branch)
+        checks.append(check('branch pins', not problems, '; '.join(problems) or matched, scope='distro'))
+    problems = ['%s: %s' % (d, problem) for d in desktops for problem in pin_problems(profiles[d]['sources'])]
+    checks.append(check('published image pins', not problems, '; '.join(problems) or matched, scope='published'))
     parity = context['parity']
     lag = parity['lagging'].get(distro)
     checks.append(check('distro parity', not lag, lag or 'kernel, aura and U-Boot match the other distributions',
@@ -988,7 +1008,7 @@ def main():
             profile = '%s-%s' % (distro, desktop)
             catalog, verified = load_catalog(args.catalogs, profile, args.cache, args.trust_root)
             enabled = {m['deviceIdentifier'] for m in catalog['models'] if m['status'] == 'enabled'}
-            model = next(m for m in catalog['models'] if m['status'] == 'enabled')
+            model = shared_model(catalog['models'], profile)
             artifact = model['payloadArtifact']
             parts = [(p['sourceURL'], p['sizeBytes']) for p in artifact.get('parts') or []] or [
                 (artifact['sourceURL'], artifact['sizeBytes'])]
@@ -1020,20 +1040,25 @@ def main():
             run = re.search(r'(\d+)$', source)
             image = json.loads(fetch('https://api.github.com/repos/aurora-silicon/%s/actions/runs/%s' % (repo, run.group(1)),
                                      args.cache, github_headers())) if run else {}
+            sha = image.get('head_sha')
+            sources = distro_sources_from(published_sources(repo, sha, args.cache)) if sha else None
             profiles[distro][desktop] = {
                 'enabled': enabled, 'verified': verified, 'metadata': metadata, 'digest_id': model['payloadDigest'],
                 'archive': archive, 'payload': {'stage1_versions': stage1_version(stage1), 'stage2': stage2,
                                                 'confined_stage2': confined, 'public': public_state,
                                                 'digest': digest},
-                'image_source': image.get('head_sha'), 'payload_name': artifact['fileName'],
+                'image_source': sha, 'sources': sources, 'payload_name': artifact['fileName'],
             }
-        sha = profiles[distro][DESKTOPS_BY_DISTRO[distro][0]]['image_source']
-        built[distro] = distro_sources_from(published_sources(repo, sha, args.cache)) if sha else None
+        # The distro-wide fallback is valid only when the desktops agree.
+        values = [p['sources'] for p in profiles[distro].values()]
+        built[distro] = values[0] if all(v == values[0] for v in values) else None
+        if not branches[distro] and not built[distro]:
+            raise SystemExit('%s: no common image sources for kernel and parity checks; supply --distro' % distro)
         kernels[distro] = kernel_facts(distro, branches[distro] or built[distro], args.cache)
 
     parity = distro_parity({d: branches[d] or built[d] for d in distros}, args.cache)
     context = {'parity': parity, 'pins': pins, 'constraints': constraints, 'profiles': profiles, 'branches': branches,
-               'built': built, 'kernels': kernels, 'stage1_caution': stage1_caution_list()}
+               'kernels': kernels, 'stage1_caution': stage1_caution_list()}
     cells = []
     for machine in machines:
         for mode in MODES:

@@ -350,6 +350,37 @@ class RuleTests(unittest.TestCase):
         self.assertTrue(checks['published image pins']['ok'])
         self.assertEqual(checks['published image pins']['scope'], 'published')
 
+    def test_missing_firmware_is_reported_for_any_desktop(self):
+        machine, dry, context = self.boot_fixture()
+        for desktop in dry:
+            with self.subTest(desktop=desktop):
+                refused = dict(dry[desktop], firmware=None, firmware_error='no match')
+                checks = conformance.evaluate(machine, 'fresh', 'arch', {**dry, desktop: refused}, context)
+                self.assertEqual(checks[-1]['check'], 'stub firmware')
+                self.assertFalse(checks[-1]['ok'])
+                self.assertIn(desktop + ': no stub firmware: no match', checks[-1]['detail'])
+
+    def test_partition_plan_checks_each_desktop(self):
+        machine, dry, context = self.boot_fixture()
+        macos = conformance.macos_partition(machine['disk']['partitions'])
+        start = macos['offset'] + macos['size']
+        free = {'kind': 'free', 'source': 'gap', 'length_bytes': 40 << 30,
+                'plan': {'offset_bytes': start, 'length_bytes': 30 << 30}}
+        good = {d: dict(entry, candidates=[free]) for d, entry in dry.items()}
+
+        def plan(results):
+            checks = conformance.evaluate(machine, 'fresh', 'arch', results, context)
+            return next(c for c in checks if c['check'] == 'plan')
+
+        self.assertTrue(plan(good)['ok'])
+        overlap = dict(free, plan=dict(free['plan'], offset_bytes=start - 4096))
+        for desktop in good:
+            for candidates in ([], [overlap], [{'kind': 'repair', 'plan': {}}]):
+                with self.subTest(desktop=desktop, candidates=candidates):
+                    result = plan({**good, desktop: dict(good[desktop], candidates=candidates)})
+                    self.assertFalse(result['ok'])
+                    self.assertIn(desktop, result['detail'])
+
     def test_plan_that_overlaps_a_kept_partition_fails(self):
         machine = MACHINES['m2']
         macos = conformance.macos_partition(machine['disk']['partitions'])

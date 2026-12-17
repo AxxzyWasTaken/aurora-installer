@@ -471,12 +471,14 @@ def evaluate(machine, mode, distro, dry, context):
         return checks
 
     # 2. stub firmware selection
-    fw = sample.get('firmware')
-    checks.append(check('stub firmware', fw is not None,
-                        'selects macOS %s stub (%d B container) from %s' % (fw['version'], fw['stub_bytes'], fw['source_url'])
-                        if fw else 'no stub firmware: %s' % sample.get('firmware_error')))
-    if not fw:
+    missing = ['%s: no stub firmware: %s' % (d, result.get('firmware_error'))
+               for d, result in dry.items() if not result.get('firmware')]
+    if missing:
+        checks.append(check('stub firmware', False, '; '.join(missing)))
         return checks
+    fw = sample['firmware']
+    checks.append(check('stub firmware', True, 'selects macOS %s stub (%d B container) from %s' % (
+        fw['version'], fw['stub_bytes'], fw['source_url'])))
 
     # 3. Stage 1: filled by the installer, the pinned aura, and within iBoot's known limits
     problems, notes, published = [], [], []
@@ -598,7 +600,10 @@ def evaluate(machine, mode, distro, dry, context):
         checks.append(check('plan', None, 'no disk capture for this machine (down); run collect-machine-profile.py when it is up',
                             'capture the disk read-only, then re-run'))
     else:
-        checks.append(plan_check(machine, mode, sample, fw))
+        # Desktop image sizes differ. A valid plan for one cannot cover the others.
+        plans = {d: plan_check(machine, mode, result, result['firmware']) for d, result in dry.items()}
+        checks.append(check('plan', all(p['ok'] for p in plans.values()),
+                            '; '.join('%s: %s' % (d, p['detail']) for d, p in plans.items())))
 
     # 9. One True Recovery step
     expected = ['-nca'] if machine['device_identifier'] == 'apple,j700' else ['-nc']

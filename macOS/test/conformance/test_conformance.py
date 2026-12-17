@@ -436,7 +436,7 @@ class RuleTests(unittest.TestCase):
                     result = plan({**good, desktop: dict(good[desktop], candidates=candidates)})
                     self.assertFalse(result['ok'])
                     self.assertIn(desktop, result['detail'])
-                    reason = 'invalid extent' if candidates == [overlap] else 'no plan'
+                    reason = 'invalid extent' if candidates == [overlap] else 'no candidates'
                     self.assertEqual(result['failed_desktops'], {desktop: reason})
 
     def test_expected_refusal_only_covers_the_recorded_desktop_and_reason(self):
@@ -473,7 +473,10 @@ class RuleTests(unittest.TestCase):
             return conformance.plan_check(machine, 'fresh', {'candidates': choices}, {'stub_bytes': gib})
 
         self.assertTrue(check(best, resize)['ok'])
-        self.assertTrue(check(best, dict(kind='resize', plan_error='refused'))['ok'])
+        refused = dict(kind='resize', source='macOS', plan_error='refused')
+        self.assertTrue(check(best, dict(refused, insufficient_space=True))['ok'])
+        self.assertEqual(check(best, refused)['reason'], 'planner error')
+        self.assertEqual(check(refused, best)['reason'], 'planner error')
         for bad in (free(end - 4096, 20 * gib, 'overlap'), free(disk['size'], 20 * gib, 'outside'),
                     dict(resize, minimum_container_bytes=resize['minimum_container_bytes'] + 4096),
                     dict(resize, plan=dict(resize['plan'], offset_bytes=end + 40 * gib))):
@@ -505,10 +508,22 @@ class RuleTests(unittest.TestCase):
                                   'plan': {'offset_bytes': start, 'length_bytes': 30 << 30, 'os_partitions': []}}]}
         self.assertFalse(conformance.plan_check(machine, 'fresh', result, firmware)['ok'])
 
-    def test_no_candidate_reports_the_shortfall(self):
+    def test_only_typed_space_refusals_are_expected(self):
+        machine = MACHINES['m2']
+        refusal = dict(kind='resize', source='disk0s2', minimum_install_bytes=14 << 30,
+                       plan_error='insufficientSpace(requiredBytes: 1, availableBytes: 0)')
+        short = dict(refusal, insufficient_space=True)
+        for error in (refusal, dict(refusal, insufficient_space=1), dict(refusal, plan_error='invalidRequestedLength')):
+            for choices in ([error], [short, error], [error, short]):
+                with self.subTest(choices=choices):
+                    result = conformance.plan_check(machine, 'side-by-side', {'candidates': choices}, {'stub_bytes': 0})
+                    self.assertEqual(result.get('reason'), 'planner error')
+                    self.assertIn(error['plan_error'], result['detail'])
+
+    def test_space_refusal_reports_the_shortfall(self):
         machine = MACHINES['m2']
         result = {'candidates': [{'kind': 'resize', 'source': 'disk0s2', 'length_bytes': 1, 'minimum_install_bytes':
-                                  14 << 30, 'minimum_container_bytes': 0, 'plan_error': 'invalidRequestedLength'}]}
+                                  14 << 30, 'minimum_container_bytes': 0, 'plan_error': 'shortfall', 'insufficient_space': True}]}
         check = conformance.plan_check(machine, 'side-by-side', result, {'stub_bytes': 0})
         self.assertFalse(check['ok'])
         self.assertIn('free about', check['detail'])

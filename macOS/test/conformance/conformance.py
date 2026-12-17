@@ -775,12 +775,18 @@ def plan_check(machine, mode, result, firmware):
     kinds = ('free', 'resize')
     candidates = [c for c in result['candidates'] if c['kind'] in kinds]
     planned = [c for c in candidates if 'plan' in c]
+    if not candidates:
+        return dict(check('plan', False, 'no free or resize candidates'), reason='no candidates')
+    for candidate in candidates:
+        if 'plan' not in candidate and candidate.get('insufficient_space') is not True:
+            detail = '%s %s: %s' % (candidate['kind'], candidate['source'], candidate.get('plan_error', 'missing plan'))
+            return dict(check('plan', False, detail), reason='planner error')
     if not planned:
         refused = '; '.join('%s %s: %s' % (c['kind'], c['source'], c.get('plan_error')) for c in candidates)
         a = macos['apfs']
         floor = min((c['minimum_install_bytes'] for c in candidates), default=0)
         short = (a['capacity'] - a['free']) + 38_000_000_000 + floor - a['capacity']
-        refusal = check('plan', False, 'no space for a new install: ' + (refused or 'no free or shrinkable space') +
+        refusal = check('plan', False, 'no space for a new install: ' + refused +
                         container_summary(macos) + ('; free about %.1f GB more in macOS to fit the smallest install' % (
                             short / 1e9) if short > 0 else ''))
         refusal['reason'] = 'no plan'

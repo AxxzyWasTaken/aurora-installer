@@ -43,6 +43,7 @@
   public enum PayloadPrefetchError: Error, Equatable, Sendable {
     case meteredNetwork
     case insufficientSpace(requiredBytes: UInt64, availableBytes: UInt64)
+    case capacityUnavailable(path: String)
     case cancelled
     case failed(String)
   }
@@ -85,6 +86,9 @@
       case PayloadPrefetchError.insufficientSpace(let required, let available):
         return "Not enough free space: the download needs \(bytes(required)) and "
           + "\(bytes(available)) is free."
+      case PayloadPrefetchError.capacityUnavailable:
+        return "The installer couldn't read the free space on the disk that holds its "
+          + "staging folder."
       case PayloadPrefetchError.meteredNetwork:
         return "The download needs Wi-Fi or Ethernet without Low Data Mode."
       case PayloadPrefetchError.cancelled:
@@ -498,11 +502,51 @@
     }
 
     public func availableBytes() throws -> UInt64 {
-      let values = try directory.resourceValues(forKeys: [
-        .volumeAvailableCapacityForImportantUsageKey
-      ])
-      let available = values.volumeAvailableCapacityForImportantUsage ?? 0
-      return available > 0 ? UInt64(available) : 0
+      try Self.availableBytes(
+        at: directory,
+        importantCapacity: Self.importantUsageCapacity,
+        filesystemCapacity: NativeStubRestoreCache.freeBytes)
+    }
+
+    /// Free bytes for the staging folder. A positive important-use reading
+    /// is used as is. When that reading is missing, zero or negative, or
+    /// the query throws, the free blocks of the same filesystem decide
+    /// instead: macOS can return no important-use capacity until a restart
+    /// on a volume that has plenty of room. A measured zero from the
+    /// filesystem stays zero; a filesystem that cannot be read is an
+    /// explicit error, never zero bytes.
+    static func availableBytes(
+      at directory: URL,
+      importantCapacity: (URL) throws -> Int64?,
+      filesystemCapacity: (URL) -> UInt64?
+    ) throws -> UInt64 {
+      let important: Int64?
+      let importantReading: String
+      do {
+        important = try importantCapacity(directory)
+        importantReading = important.map { "\($0) bytes" } ?? "none"
+      } catch {
+        important = nil
+        importantReading = "unavailable (\(error))"
+      }
+      if let important, important > 0 { return UInt64(important) }
+      guard let free = filesystemCapacity(directory) else {
+        InstallerLog.error(
+          "Staging free space at \(directory.path): important-use capacity "
+            + "\(importantReading), filesystem free space unavailable",
+          source: "download")
+        throw PayloadPrefetchError.capacityUnavailable(path: directory.path)
+      }
+      InstallerLog.progress(
+        "Staging free space at \(directory.path): important-use capacity "
+          + "\(importantReading), using filesystem free space \(free) bytes",
+        source: "download")
+      return free
+    }
+
+    static func importantUsageCapacity(_ directory: URL) throws -> Int64? {
+      try directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        .volumeAvailableCapacityForImportantUsage
     }
   }
 

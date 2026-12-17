@@ -416,27 +416,44 @@ def fdt_size(data, offset):
 
 def fdt_root(blob):
     structure, strings = int.from_bytes(blob[8:12], 'big'), int.from_bytes(blob[12:16], 'big')
+    # FDT v17 added size_dt_struct. Older trees end the block before strings.
+    end = strings
+    version = int.from_bytes(blob[20:24], 'big')
+    if version >= 17:
+        end = structure + int.from_bytes(blob[36:40], 'big')
+    if not structure < end <= strings <= len(blob):
+        raise ValueError('invalid device tree structure length')
+    strings_end = strings + int.from_bytes(blob[32:36], 'big') if version >= 3 else len(blob)
+    if strings_end > len(blob):
+        raise ValueError('invalid device tree strings length')
     position, depth, props = structure, 0, {}
-    while position < len(blob):
+    while position + 4 <= end:
         token = int.from_bytes(blob[position:position + 4], 'big')
         position += 4
         if token == 1:
-            position = (blob.index(b'\0', position) + 4) & ~3
+            position = (blob.index(b'\0', position, end) + 4) & ~3
             depth += 1
         elif token == 2:
             depth -= 1
             if depth == 0:
-                break
+                return props
         elif token == 3:
+            if position + 8 > end:
+                raise ValueError('truncated device tree property header')
             length, name = struct.unpack('>II', blob[position:position + 8])
+            if position + 8 + length > end:
+                raise ValueError('invalid device tree property length')
             position += 8
-            key = blob[strings + name:blob.index(b'\0', strings + name)].decode()
+            terminator = blob.find(b'\0', strings + name, strings_end)
+            if terminator < 0:
+                raise ValueError('invalid device tree property name')
+            key = blob[strings + name:terminator].decode()
             if depth == 1 and key in ('compatible', 'model'):
                 props[key] = blob[position:position + length].split(b'\0')[0].decode()
             position = (position + length + 3) & ~3
         elif token == 9:
             break
-    return props
+    raise ValueError('unterminated device tree root')
 
 
 def stage1_version(data):

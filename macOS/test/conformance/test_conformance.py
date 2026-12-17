@@ -210,6 +210,35 @@ class Stage2Tests(unittest.TestCase):
             with self.subTest(length=len(data)), self.assertRaisesRegex(ValueError, 'device tree'):
                 conformance.stage2_contents(aura + data)
 
+    def test_stage2_rejects_property_outside_structure(self):
+        aura = b'##aura_ver##1.0.0b21\0STACKBOT'
+        tree = fdt('apple,j514c')
+        # The first property starts at offset 48, its value at 60.
+        end = int.from_bytes(tree[12:16], 'big')
+        for bad in (tree[:52] + struct.pack('>I', end - 60) + tree[56:],
+                    tree[:52] + struct.pack('>I', end - 60 + 1) + tree[56:],
+                    tree[:52] + struct.pack('>I', 4096) + tree[56:],
+                    tree[:36] + struct.pack('>I', 16) + tree[40:]):
+            for data in (bad, gzip.compress(bad)):
+                with self.subTest(size=len(data)), self.assertRaisesRegex(ValueError, 'device tree'):
+                    conformance.stage2_contents(aura + data)
+
+    def test_stage2_bounds_property_names_by_the_strings_block(self):
+        aura = b'##aura_ver##1.0.0b21\0STACKBOT'
+        tree = fdt('apple,j514c')
+
+        def field(offset, value):
+            return tree[:offset] + struct.pack('>I', value) + tree[offset + 4:]
+
+        for bad in (field(32, 10), field(32, 4096), field(56, 11), field(36, 41)):
+            for data in (bad, gzip.compress(bad)):
+                with self.subTest(size=len(data)), self.assertRaisesRegex(ValueError, 'device tree'):
+                    conformance.stage2_contents(aura + data)
+        # Version 16 has no structure block size field.
+        older = field(20, 16)
+        older = older[:36] + bytes(4) + older[40:]
+        self.assertEqual(conformance.stage2_contents(aura + older), conformance.stage2_contents(aura + tree))
+
     def test_reads_device_trees_uboot_and_version(self):
         uboot = bytearray(0x100)
         uboot[0x38:0x3c] = b'ARM\x64'

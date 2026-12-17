@@ -86,7 +86,7 @@
       installIDs = try Self.imageIDs(template["aurora_install_ids"], volumeID: result[0].volumeID)
     }
 
-    private static func imageIDs(_ value: Any?, volumeID: String?) throws -> ImageIDs? {
+    static func imageIDs(_ value: Any?, volumeID: String?) throws -> ImageIDs? {
       guard let value else { return nil }
       let uuid = #"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z"#
       guard let fields = value as? [String: Any], fields.count == 4,

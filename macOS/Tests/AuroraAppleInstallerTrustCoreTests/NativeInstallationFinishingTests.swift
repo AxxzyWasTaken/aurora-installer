@@ -29,13 +29,14 @@
       var base: NativeStubFileTests.ExecutionFixture { esp.images.base }
       init(
         machine: String = "j700", machO: Bool = false, secureStage1StandIn: Bool = false,
-        customStage1: Data? = nil,
+        customStage1: Data? = nil, installIDs: Bool = false,
         preparedSource: URL = URL(string: "https://example.test/restore.ipsw")!
       ) async throws {
         self.machine = machine
         let esp = try await NativeESPFileTests.Fixture(
           deviceIdentifier: "apple," + machine, machO: machO,
-          secureStage1StandIn: secureStage1StandIn, customStage1: customStage1)
+          secureStage1StandIn: secureStage1StandIn, customStage1: customStage1,
+          installIDs: installIDs)
         self.esp = esp
         try await esp.prepare()
         let inputs = try NativeNeoPeripheralInputTests.InputFixture()
@@ -526,6 +527,49 @@
       XCTAssertTrue(
         FileManager.default.fileExists(
           atPath: fixture.system.appendingPathComponent("Aurora Installer.app").path))
+    }
+
+    func testRecoveryReadsBackTheGeneratedInstallIDsInTheCompletedTree() async throws {
+      let fixture = try await Fixture(installIDs: true)
+      _ = try await fixture.prepareVendor()
+      try await fixture.prepareRecovery()
+      try await fixture.completion.prepare(
+        journal: fixture.base.journal, authorization: fixture.base.authorization,
+        bootstrap: fixture.base.bootstrap)
+      let file = try NativeInstallJournalFile(
+        url: fixture.base.journal, package: fixture.base.package, owner: geteuid())
+      let snapshot = try NativeRecoveryJournalSnapshot.decode(
+        file.readJournal(), package: fixture.base.package, evidence: file.readEvidence)
+      let evidence = try NativeHandoffEvidence(
+        snapshot: snapshot, metadata: Data(contentsOf: fixture.base.package.metadataURL))
+      // The finishing vector pins its original metadata digest. Supply the
+      // same opt-in partition metadata the ESP fixture used.
+      let image = try XCTUnwrap(
+        NativeOSPartitionPlan.imageIDs(NativeOSPartitionTests.imageIDs, volumeID: "1234ABCD"))
+      let document = try evidence.installIDsDocument(for: image)
+      let plan = fixture.esp.plan
+      let tree = try NativeHandoffFileTree(fixture.esp.esp, protected: false, owner: geteuid())
+      func verify(_ ids: Data?) async throws {
+        try await NativeRecoveryHandoffPlatform.verifyESP(
+          archive: plan.archive,
+          espMembers: plan.archive.members.filter { $0.name.hasPrefix("esp/") && !$0.isDirectory },
+          layout: Dictionary(uniqueKeysWithValues: plan.entries.map { ($0.member.name, $0.path) }),
+          espTree: tree, esp: evidence.installed.populatedPartitions[0], installIDs: ids)
+      }
+      try await verify(document)
+      try await verify(document)
+      do {
+        try await verify(nil)
+        XCTFail("An incomplete tree matched the completion receipt")
+      } catch NativeHandoffValidationError.changedContent {}
+      var changed = document
+      changed[0] ^= 1
+      try changed.write(
+        to: fixture.esp.esp.appendingPathComponent(NativeInstallIDs.path), options: .atomic)
+      do {
+        try await verify(document)
+        XCTFail("Changed install IDs passed Recovery readback")
+      } catch NativeHandoffValidationError.changedContent {}
     }
 
     func testFATLabelReportedAfterPartitioningStillFinishes() async throws {

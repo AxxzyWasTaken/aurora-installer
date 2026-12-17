@@ -47,9 +47,48 @@ enum RecoveryStage2Check {
         data.append(block)
       }
       if let extra = try handle.read(upToCount: 1), !extra.isEmpty { throw unreadable }
+      guard try matches(data, on: handle) else { throw unreadable }
     } catch {
       throw unreadable
     }
+    // An updater can rename another file over the path while the descriptor
+    // still reads the old one. Check the path after EOF, before logging or
+    // allowing the restart. Include timestamps for in-place rewrites.
+    guard stillInstalled(at: target, original: info) else { throw unreadable }
     return data == bundled ? nil : data
+  }
+
+  // A same-size rewrite can fit between FAT timestamp ticks. Compare a
+  // second pass in chunks without allocating another image-sized buffer.
+  static func matches(_ data: Data, on handle: FileHandle) throws -> Bool {
+    try handle.seek(toOffset: 0)
+    var offset = data.startIndex
+    while offset < data.endIndex {
+      guard let block = try handle.read(upToCount: min(1 << 20, data.endIndex - offset)),
+        !block.isEmpty, block == data[offset..<(offset + block.count)]
+      else { return false }
+      offset += block.count
+    }
+    return try handle.read(upToCount: 1)?.isEmpty ?? true
+  }
+
+  static func stillInstalled(at target: URL, original: stat) -> Bool {
+    var current = stat()
+    guard lstat(target.path, &current) == 0, current.st_mode & S_IFMT == S_IFREG,
+      current.st_dev == original.st_dev, current.st_ino == original.st_ino,
+      current.st_size == original.st_size
+    else { return false }
+
+    #if canImport(Darwin)
+      let times = [
+        (original.st_mtimespec, current.st_mtimespec),
+        (original.st_ctimespec, current.st_ctimespec),
+      ]
+    #else
+      let times = [(original.st_mtim, current.st_mtim), (original.st_ctim, current.st_ctim)]
+    #endif
+    return times.allSatisfy { a, b in
+      a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec
+    }
   }
 }

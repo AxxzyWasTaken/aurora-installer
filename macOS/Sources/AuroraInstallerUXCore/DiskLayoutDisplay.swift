@@ -93,8 +93,8 @@
       public let startupContainerUUID: String?
       /// Only the startup container an unfinished installation left.
       public let partial: Bool
-      /// False for Linux partitions with no startup volume: unused space to
-      /// reclaim, never an installation.
+      /// False when the row has no startup container of its own. Another
+      /// installation may still depend on its EFI partition.
       public let hasStartupVolume: Bool
       /// Every row but the running macOS: whether Erase may delete it.
       public let erase: Availability?
@@ -128,7 +128,7 @@
 
       /// The line under the name: its size, and what is unusual about it.
       public var detail: String {
-        if !hasStartupVolume {
+        if !hasStartupVolume, erase?.isAvailable == true {
           return "\(PlainLanguage.bytes(bytes)) · \(DiskLayoutDisplay.noStartupVolume)"
         }
         return partial
@@ -266,11 +266,17 @@
       var options = [Option]()
       let regions = layout.regions
       let macOSCount = regions.filter { $0.kind == .macOS }.count
+      // A kept installation may start from an EFI partition outside its own
+      // row. If the erase check cannot rule that out, avoid calling it unused.
+      func linuxName(_ region: NativeDiskLayout.Region) -> String {
+        if region.hasStartupVolume { return region.name }
+        return region.isErasable ? Self.unusedLinuxName : "Linux partitions"
+      }
       func label(_ region: NativeDiskLayout.Region?) -> String? {
         guard let region else { return nil }
         switch region.kind {
         case .free, .appleSystem: return nil
-        case .linux where !region.hasStartupVolume: return Self.unusedLinuxName
+        case .linux: return linuxName(region)
         default: return region.name
         }
       }
@@ -314,15 +320,14 @@
           segments.append(
             Segment(
               id: id, kind: region.recognized ? .aurora : .otherLinux,
-              name: region.hasStartupVolume ? region.name : Self.unusedLinuxName,
+              name: linuxName(region),
               bytes: region.lengthBytes))
           let erase = eraseAvailability(region)
           guard region.hasStartupVolume else {
-            // Orphan EFI and Linux partitions: space to reclaim, never a stub
-            // or an installation, so no startup container and no Reset.
+            // No startup container in this row, so no Reset.
             rows.append(
               Row(
-                id: id, kind: .otherLinux, name: Self.unusedLinuxName, bytes: region.lengthBytes,
+                id: id, kind: .otherLinux, name: linuxName(region), bytes: region.lengthBytes,
                 icon: .internalDrive, hasStartupVolume: false, erase: erase,
                 eraseTarget: eraseTarget(region, index: index)))
             continue

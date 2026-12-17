@@ -143,6 +143,25 @@
       XCTAssertTrue(layout.rows[1].hasStartupVolume)
     }
 
+    func testProtectedLinuxPartitionsAreNotPresentedAsUnused() throws {
+      var disk = LayoutFixture()
+      let reason = "Another installation starts from this EFI partition."
+      let id = disk.add(
+        .linux, "EFI - EDGE", 6 * gb, members: 3, refusal: reason, hasStartupVolume: false)
+      disk.add(.free, "Free", 20 * gb)
+      let layout = disk.display()
+      let row = try XCTUnwrap(layout.row(id))
+      XCTAssertEqual(row.name, "Linux partitions")
+      XCTAssertEqual(row.detail, "6 GB")
+      XCTAssertEqual(layout.segments.first { $0.id == id }?.name, row.name)
+      XCTAssertEqual(layout.options.first?.detail, "After Linux partitions. macOS isn’t changed.")
+      XCTAssertEqual(row.erase, .unavailable(reason))
+      XCTAssertNil(row.eraseTarget)
+      XCTAssertNil(row.startupContainerUUID)
+      XCTAssertNil(row.reset)
+      XCTAssertNil(layout.afterErasing(id))
+    }
+
     func testASecondaryMacOSOffersEraseWhileTheRunningMacOSDoesNot() throws {
       var disk = LayoutFixture()
       let running = disk.add(.macOS, "Macintosh HD", 260 * gb, free: 110 * gb)

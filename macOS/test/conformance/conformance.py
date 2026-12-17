@@ -31,6 +31,7 @@ import subprocess
 import time
 import sys
 import tempfile
+import unicodedata
 import urllib.error
 import urllib.request
 import zipfile
@@ -1010,8 +1011,8 @@ def main():
             enabled = {m['deviceIdentifier'] for m in catalog['models'] if m['status'] == 'enabled'}
             model = shared_model(catalog['models'], profile)
             artifact = model['payloadArtifact']
-            parts = [(p['sourceURL'], p['sizeBytes']) for p in artifact.get('parts') or []] or [
-                (artifact['sourceURL'], artifact['sizeBytes'])]
+            artifacts = payload_parts(model)
+            parts = [(p['sourceURL'], p['sizeBytes']) for p in artifacts]
             remote = RemoteZip(parts, args.cache)
             members = remote.members()
             metadata = fetch(model['metadataArtifact']['sourceURL'], args.cache)
@@ -1032,7 +1033,6 @@ def main():
                 confined = {name: stage2_contents(z.read(name)) for name in z.namelist()
                             if CONFINED_MEMBER.fullmatch(name)}
             public_state = {url: (lambda r: True if r[0] and r[1] in (size, -1) else r)(public(url)) for url, size in parts}
-            artifacts = payload_parts(model)
             if args.verify_digests:
                 verify_parts(profile, artifacts, args.digests)
             digest = digest_summary(artifacts, args.digests) if args.digests else None
@@ -1124,8 +1124,29 @@ def payload_parts(model):
     """The files a payload is published as, each with the digest the catalog
     gives it. An unsplit payload is one file whose digest is payloadDigest."""
     artifact = model['payloadArtifact']
-    return artifact.get('parts') or [{'sourceURL': artifact['sourceURL'], 'fileName': artifact['fileName'],
-                                      'sizeBytes': artifact['sizeBytes'], 'sha256': model['payloadDigest']}]
+    # Match SignedSupportCatalog and PinnedInstallerArtifact before any range
+    # requests or digest cache lookups. The ZIP reader only sees the part sum.
+    parts = artifact.get('parts')
+    if parts is not None and (not isinstance(parts, list) or not 2 <= len(parts) <= 16):
+        raise ValueError('invalid payload part count')
+    names = set()
+    for item in [artifact] + (parts or []):
+        name, size = item['fileName'], item['sizeBytes']
+        if (not isinstance(name, str) or name in ('', '.', '..') or len(name.encode()) > 255
+                or any(c in name for c in ('/', '\\', '\x00'))):
+            raise ValueError('invalid payload file name')
+        key = unicodedata.normalize('NFC', name)
+        if key in names:
+            raise ValueError('duplicate payload file name: ' + name)
+        names.add(key)
+        if type(size) is not int or not 0 < size < 2**64:
+            raise ValueError('invalid payload size: ' + name)
+    if parts is None:
+        return [{'sourceURL': artifact['sourceURL'], 'fileName': artifact['fileName'],
+                 'sizeBytes': artifact['sizeBytes'], 'sha256': model['payloadDigest']}]
+    if sum(p['sizeBytes'] for p in parts) != artifact['sizeBytes']:
+        raise ValueError('payload part sizes do not match the archive size')
+    return parts
 
 
 def cached_digest(part, directory):

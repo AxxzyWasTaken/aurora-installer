@@ -600,11 +600,31 @@ class PayloadPartTests(unittest.TestCase):
                                                              'fileName': 'p.zip', 'sizeBytes': 3,
                                                              'sha256': 'sha256:' + 'a' * 64}])
 
-    def test_a_split_payload_keeps_its_parts(self):
-        parts = [{'sourceURL': 'u', 'fileName': 'p.zip.part00', 'sizeBytes': 1, 'sha256': 'sha256:' + 'b' * 64}]
-        model = {'payloadDigest': 'sha256:' + 'a' * 64, 'payloadArtifact': {
-            'sourceURL': 'x', 'fileName': 'p.zip', 'sizeBytes': 1, 'parts': parts}}
-        self.assertEqual(conformance.payload_parts(model), parts)
+    def split_model(self, count):
+        parts = [dict(sourceURL='https://example.invalid/%d' % i, fileName='p.zip.part%d' % i,
+                      sizeBytes=1, sha256='sha256:' + 'b' * 64) for i in range(count)]
+        return dict(payloadDigest='sha256:' + 'a' * 64, payloadArtifact=dict(
+            sourceURL='https://example.invalid/p.zip', fileName='p.zip', sizeBytes=count, parts=parts))
+
+    def test_split_count_matches_the_signed_catalog_reader(self):
+        for count in range(18):
+            with self.subTest(count=count):
+                model = self.split_model(count)
+                if 2 <= count <= 16:
+                    self.assertEqual(conformance.payload_parts(model), model['payloadArtifact']['parts'])
+                else:
+                    model['payloadArtifact']['sizeBytes'] = max(1, count)
+                    with self.assertRaises(ValueError):
+                        conformance.payload_parts(model)
+
+    def test_split_files_are_distinct_and_fit_the_declared_archive(self):
+        for change in (dict(fileName='p.zip'), dict(fileName='p.zip.part0'), dict(fileName='../a'),
+                       dict(fileName='a' * 256), dict(sizeBytes=0), dict(sizeBytes=True), dict(sizeBytes=2)):
+            with self.subTest(change=change):
+                model = self.split_model(2)
+                model['payloadArtifact']['parts'][1].update(change)
+                with self.assertRaises(ValueError):
+                    conformance.payload_parts(model)
 
 
 class CatalogEvidenceTests(unittest.TestCase):

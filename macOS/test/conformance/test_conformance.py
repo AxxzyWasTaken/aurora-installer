@@ -381,6 +381,48 @@ class RuleTests(unittest.TestCase):
                     self.assertFalse(result['ok'])
                     self.assertIn(desktop, result['detail'])
 
+    def test_each_planned_extent_must_fit_the_fixture_disk(self):
+        machine = MACHINES['neo']
+        disk = machine['disk']
+        macos = conformance.macos_partition(disk['partitions'])
+        end = macos['offset'] + macos['size']
+        gib = 1 << 30
+
+        def free(start, length, source):
+            return dict(kind='free', source=source, length_bytes=length, offset_bytes=start,
+                        plan=dict(offset_bytes=start, length_bytes=length))
+
+        best = free(end, 40 * gib, 'gap')
+        resize = dict(kind='resize', source='macOS', length_bytes=macos['size'],
+                      minimum_container_bytes=macos['size'] - 20 * gib,
+                      plan=dict(offset_bytes=end - 20 * gib, length_bytes=20 * gib))
+
+        def check(*choices):
+            return conformance.plan_check(machine, 'fresh', {'candidates': choices}, {'stub_bytes': gib})
+
+        self.assertTrue(check(best, resize)['ok'])
+        self.assertTrue(check(best, dict(kind='resize', plan_error='refused'))['ok'])
+        for bad in (free(end - 4096, 20 * gib, 'overlap'), free(disk['size'], 20 * gib, 'outside'),
+                    dict(resize, minimum_container_bytes=resize['minimum_container_bytes'] + 4096),
+                    dict(resize, plan=dict(resize['plan'], offset_bytes=end + 40 * gib))):
+            for choices in ((best, bad), (bad, best)):
+                with self.subTest(choices=choices):
+                    result = check(*choices)
+                    self.assertFalse(result['ok'])
+                    self.assertIn(bad['source'], result['detail'])
+
+    def test_plan_may_use_removed_space_only_in_fresh_mode(self):
+        machine = MACHINES['neo']
+        kept = next(p for p in machine['disk']['partitions'] if p['index'] == 3)
+        free = dict(kind='free', source='gap', offset_bytes=kept['offset'], length_bytes=30 << 30,
+                    plan=dict(offset_bytes=kept['offset'], length_bytes=30 << 30))
+        result = {'candidates': [free]}
+        firmware = {'stub_bytes': 1 << 30}
+        self.assertTrue(conformance.plan_check(machine, 'fresh', result, firmware)['ok'])
+        refusal = conformance.plan_check(machine, 'side-by-side', result, firmware)
+        self.assertFalse(refusal['ok'])
+        self.assertIn('overlaps kept partition 3', refusal['detail'])
+
     def test_plan_that_overlaps_a_kept_partition_fails(self):
         machine = MACHINES['m2']
         macos = conformance.macos_partition(machine['disk']['partitions'])

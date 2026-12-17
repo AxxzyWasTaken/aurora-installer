@@ -745,19 +745,30 @@ def plan_check(machine, mode, result, firmware):
         return check('plan', False, 'no space for a new install: ' + (refused or 'no free or shrinkable space') +
                      container_summary(macos) + ('; free about %.1f GB more in macOS to fit the smallest install' % (
                          short / 1e9) if short > 0 else ''))
-    best = max(planned, key=lambda c: (c['kind'] == 'free', c['plan']['length_bytes']))
-    plan = best['plan']
-    start, end = plan['offset_bytes'], plan['offset_bytes'] + plan['length_bytes']
+    # Every offered plan must preserve the fixture partitions, including
+    # alternatives that lose the recommendation tie-break.
     kept = [p for p in parts if mode == 'side-by-side' or TYPE_NAMES[p['type']] in (
         'Apple_APFS_ISC', 'Apple_APFS_Recovery') or p is macos]
-    for part in kept:
-        lo, hi = part['offset'], part['offset'] + part['size']
-        if part is macos and best['kind'] == 'resize':
-            if start < lo + best['minimum_container_bytes'] or end != hi:
-                return check('plan', False, 'resize plan reaches into the kept macOS data')
-            continue
-        if start < hi and lo < end:
-            return check('plan', False, 'plan overlaps kept partition %d' % part['index'])
+    for candidate in planned:
+        plan = candidate['plan']
+        start = plan['offset_bytes']
+        end = start + plan['length_bytes']
+        source = candidate['source']
+        if not 0 <= start < end <= machine['disk']['size']:
+            return check('plan', False, '%s: invalid extent for this disk' % source)
+        if candidate['kind'] == 'resize':
+            minimum = macos['offset'] + candidate['minimum_container_bytes']
+            if start < minimum or end != macos['offset'] + macos['size']:
+                return check('plan', False, '%s: resize must use the removable end of macOS' % source)
+        for part in kept:
+            if part is macos and candidate['kind'] == 'resize':
+                continue
+            if start < part['offset'] + part['size'] and part['offset'] < end:
+                return check('plan', False, '%s: plan overlaps kept partition %d' % (source, part['index']))
+
+    best = max(planned, key=lambda c: (c['kind'] == 'free', c['plan']['length_bytes']))
+    plan = best['plan']
+    start = plan['offset_bytes']
     sizes = ', '.join('%s %.1f GB' % (p['name'], p['bytes'] / 1e9) for p in plan.get('os_partitions', []))
     room = best['length_bytes'] - (best['minimum_container_bytes'] if best['kind'] == 'resize' else 0)
     return check('plan', True, '%s %s: recommended %.1f GB of %.1f GB available, at %.1f GB (stub %.1f GB, %s); '

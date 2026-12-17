@@ -1149,9 +1149,19 @@ def payload_parts(model):
     return parts
 
 
+def digest_path(part, directory):
+    # A catalog file name can already occupy the entire 255-byte component.
+    # Keep short legacy names and isolate hashed keys from literal names.
+    name = part['fileName']
+    result = name + '.result'
+    if len(result.encode()) <= 255:
+        return Path(directory) / result
+    return Path(directory) / 'by-name' / (hashlib.sha256(name.encode()).hexdigest() + '.result')
+
+
 def cached_digest(part, directory):
     """Return a measured match, mismatch, or None for missing or stale evidence."""
-    path = Path(directory) / (part['fileName'] + '.result')
+    path = digest_path(part, directory)
     try:
         result = json.loads(path.read_text())
     except (FileNotFoundError, ValueError):
@@ -1175,9 +1185,9 @@ def digest_summary(parts, directory):
 
 def verify_parts(profile, parts, directory):
     """Stream each payload part once and record whether it matches the catalog."""
-    Path(directory).mkdir(parents=True, exist_ok=True)
     for part in parts:
-        out = Path(directory) / (part['fileName'] + '.result')
+        out = digest_path(part, directory)
+        out.parent.mkdir(parents=True, exist_ok=True)
         if cached_digest(part, directory):
             continue
         digest, count = hashlib.sha256(), 0

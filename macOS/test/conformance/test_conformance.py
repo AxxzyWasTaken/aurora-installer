@@ -647,6 +647,24 @@ class PayloadDigestTests(unittest.TestCase):
     part = dict(fileName='image.zip', sourceURL='https://example.invalid/image.zip',
                 sizeBytes=3, sha256='sha256:' + hashlib.sha256(b'old').hexdigest())
 
+    def test_digest_cache_handles_the_full_payload_name_limit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for size in range(248, 256):
+                for prefix in ('', 'é'):
+                    name = prefix + 'a' * (size - len(prefix.encode()) - 4) + '.zip'
+                    part = dict(self.part, fileName=name)
+                    with self.subTest(size=size, prefix=prefix):
+                        self.assertIsNone(conformance.digest_summary([part], directory))
+                        with mock.patch.object(conformance, 'urlopen', return_value=io.BytesIO(b'old')) as get:
+                            conformance.verify_parts('desktop', [part], directory)
+                            conformance.verify_parts('desktop', [part], directory)
+                            get.assert_called_once()
+                        self.assertTrue(conformance.digest_summary([part], directory)['ok'])
+                        if size == 248:
+                            self.assertTrue((Path(directory) / (name + '.result')).is_file())
+                        changed = dict(part, sourceURL='https://example.invalid/other')
+                        self.assertIsNone(conformance.digest_summary([changed], directory))
+
     def test_same_name_only_reuses_matching_payload_evidence(self):
         for change in (dict(sourceURL='https://example.invalid/new.zip'), dict(sizeBytes=4),
                        dict(sha256='sha256:' + hashlib.sha256(b'new').hexdigest())):

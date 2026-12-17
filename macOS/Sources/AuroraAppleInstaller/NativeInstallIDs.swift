@@ -10,8 +10,9 @@
   /// per ID, and a first boot could pick the other installation's. A payload
   /// whose first boot can apply new IDs says so in `aurora_install_ids`. The
   /// installer then formats the EFI partition with this installation's serial
-  /// and writes `aurora/install-ids` there: the image's IDs, the partition
-  /// UUIDs it created for Boot and Root, and new Boot and Root UUIDs. The
+  /// and writes `aurora/install-ids` there: the image's IDs, the new serial,
+  /// the partition UUIDs it created for Boot and Root, and new Boot and Root
+  /// UUIDs. The
   /// first boot (aurora-platform aurora-initrd-root) gives the filesystems
   /// those UUIDs and rewrites its boot configuration to them.
   ///
@@ -80,6 +81,9 @@
       let lines = [
         "format=1",
         "image_esp_serial=" + image.espSerial,
+        // The first boot ignores a file that names another serial: one left
+        // by an earlier installation on a reused EFI partition.
+        "esp_serial=" + espSerial,
         "image_boot_uuid=" + image.bootUUID,
         "image_root_uuid=" + image.rootUUID,
         "boot_partuuid=" + boot,

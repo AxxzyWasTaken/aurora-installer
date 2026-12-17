@@ -50,6 +50,7 @@
         """
         format=1
         image_esp_serial=1234-ABCD
+        esp_serial=\(own.espSerial)
         image_boot_uuid=b0000000-0000-4000-8000-00000000000b
         image_root_uuid=a0000000-0000-4000-8000-00000000000a
         boot_partuuid=11111111-2222-4333-8444-555555555555

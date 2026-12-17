@@ -768,10 +768,14 @@ def container_summary(macos):
     return ' (macOS container %.1f GB, %.1f GB used; a resize keeps used + 38 GB)' % (a['capacity'] / 1e9, used / 1e9)
 
 
+def at_pin_checks(checks, strict_distro):
+    ignored = {'published'} if strict_distro else {'published', 'distro'}
+    return [c for c in checks if c.get('scope') not in ignored]
+
+
 def verdict(checks, at_pin=False, strict_distro=False):
     if at_pin:
-        ignored = {'published'} if strict_distro else {'published', 'distro'}
-        checks = [c for c in checks if c.get('scope') not in ignored]
+        checks = at_pin_checks(checks, strict_distro)
     if any(c['ok'] is False for c in checks):
         return 'FAIL'
     if any(c['ok'] is None for c in checks) or any(c['hardware'] for c in checks):
@@ -998,20 +1002,27 @@ def main():
     print(text)
     if not args.expect:
         return 1 if any(c['verdict'] == 'FAIL' for c in cells) else 0
-    return compare_expected(cells, json.loads(Path(args.expect).read_text()))
+    return compare_expected(cells, json.loads(Path(args.expect).read_text()), strict_distro=args.strict_distro_pins)
 
 
 RANK = {'PASS': 0, 'UNTESTED-ON-HW': 1, 'FAIL': 2}
 
 
-def compare_expected(cells, expected):
+def compare_expected(cells, expected, strict_distro=False):
     """Fail only on regressions against the recorded at-pin verdicts."""
     worse = []
     for cell in cells:
         key = '%s/%s/%s' % (cell['machine'], cell['mode'], cell['distro'])
-        want = expected['cells'].get(key, {}).get('verdict', 'PASS')
+        baseline = expected['cells'].get(key, {})
+        want = baseline.get('verdict', 'PASS')
         if RANK[cell['at_pin']] > RANK[want]:
             worse.append('%s: %s, expected %s' % (key, cell['at_pin'], want))
+        elif cell['at_pin'] == want == 'FAIL' and 'failing' in baseline:
+            # A known plan failure must not hide a new failure in another check.
+            failures = {c['check'] for c in at_pin_checks(cell['checks'], strict_distro) if c['ok'] is False}
+            unexpected = failures.difference(baseline['failing'])
+            if unexpected:
+                worse.append('%s: new failing checks: %s' % (key, ', '.join(sorted(unexpected))))
         elif RANK[cell['at_pin']] < RANK[want]:
             print('improved: %s: %s, was %s; update fixtures/expected.json' % (key, cell['at_pin'], want))
     for line in worse:

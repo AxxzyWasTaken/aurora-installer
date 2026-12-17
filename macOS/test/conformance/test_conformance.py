@@ -195,6 +195,28 @@ class Stage2Tests(unittest.TestCase):
 
 
 class RuleTests(unittest.TestCase):
+    def test_known_plan_failure_does_not_hide_other_at_pin_failures(self):
+        expected = {'cells': {'mac/fresh/arch': {'verdict': 'FAIL', 'failing': ['plan']}}}
+        plan = conformance.check('plan', False, '')
+        other = conformance.check('supported', False, '')
+        published = conformance.check('image', False, '', scope='published')
+        distro = conformance.check('branch pins', False, '', scope='distro')
+
+        def compare(checks, strict=False):
+            cell = dict(machine='mac', mode='fresh', distro='arch', checks=checks,
+                        at_pin=conformance.verdict(checks, at_pin=True, strict_distro=strict))
+            return conformance.compare_expected([cell], expected, strict_distro=strict)
+
+        with mock.patch('sys.stderr', new_callable=io.StringIO) as errors:
+            self.assertEqual(compare([plan, published, distro]), 0)
+            self.assertEqual(compare([plan, published], strict=True), 0)
+            self.assertEqual(compare([plan, other]), 1)
+            self.assertEqual(compare([other]), 1)
+            self.assertEqual(compare([plan, distro], strict=True), 1)
+            self.assertEqual(errors.getvalue().count('mac/fresh/arch: new failing checks: supported'), 2)
+            self.assertIn('new failing checks: branch pins', errors.getvalue())
+
+
     def test_published_checks_do_not_change_the_at_pin_verdict(self):
         checks = [conformance.check('stage1', True, ''),
                   conformance.check('published stage1', False, '', scope='published')]

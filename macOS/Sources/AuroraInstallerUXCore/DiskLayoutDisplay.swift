@@ -96,6 +96,7 @@
       /// False when the row has no startup container of its own. Another
       /// installation may still depend on its EFI partition.
       public let hasStartupVolume: Bool
+      public let canReclaimSpace: Bool
       /// Every row but the running macOS: whether Erase may delete it.
       public let erase: Availability?
       /// Set when Erase is available: exactly what it deletes.
@@ -108,7 +109,7 @@
       public init(
         id: String, kind: Kind, name: String, bytes: UInt64, icon: RowIcon,
         startupContainerUUID: String? = nil, partial: Bool = false,
-        hasStartupVolume: Bool = true, erase: Availability? = nil,
+        hasStartupVolume: Bool = true, canReclaimSpace: Bool = false, erase: Availability? = nil,
         eraseTarget: EraseTarget? = nil, reset: Availability? = nil,
         shrink: InstallerPlanTarget? = nil
       ) {
@@ -121,6 +122,7 @@
         self.startupContainerUUID = startupContainerUUID
         self.partial = partial
         self.hasStartupVolume = hasStartupVolume
+        self.canReclaimSpace = canReclaimSpace
         self.erase = erase
         self.reset = reset
         self.shrink = shrink
@@ -128,7 +130,7 @@
 
       /// The line under the name: its size, and what is unusual about it.
       public var detail: String {
-        if !hasStartupVolume, erase?.isAvailable == true {
+        if canReclaimSpace {
           return "\(PlainLanguage.bytes(bytes)) · \(DiskLayoutDisplay.noStartupVolume)"
         }
         return partial
@@ -266,11 +268,14 @@
       var options = [Option]()
       let regions = layout.regions
       let macOSCount = regions.filter { $0.kind == .macOS }.count
-      // A kept installation may start from an EFI partition outside its own
-      // row. If the erase check cannot rule that out, avoid calling it unused.
+      // A standalone Linux partition can hold live data, including part of
+      // a multi-device root filesystem. Erase permission alone is insufficient.
+      func canReclaimSpace(_ region: NativeDiskLayout.Region) -> Bool {
+        !region.hasStartupVolume && region.startsWithEFI && region.isErasable
+      }
       func linuxName(_ region: NativeDiskLayout.Region) -> String {
         if region.hasStartupVolume { return region.name }
-        return region.isErasable ? Self.unusedLinuxName : "Linux partitions"
+        return canReclaimSpace(region) ? Self.unusedLinuxName : "Linux partitions"
       }
       func label(_ region: NativeDiskLayout.Region?) -> String? {
         guard let region else { return nil }
@@ -328,7 +333,8 @@
             rows.append(
               Row(
                 id: id, kind: .otherLinux, name: linuxName(region), bytes: region.lengthBytes,
-                icon: .internalDrive, hasStartupVolume: false, erase: erase,
+                icon: .internalDrive, hasStartupVolume: false,
+                canReclaimSpace: canReclaimSpace(region), erase: erase,
                 eraseTarget: eraseTarget(region, index: index)))
             continue
           }
@@ -411,7 +417,8 @@
           after += 1
         }
         return EraseTarget(
-          anchorUUID: anchor, memberUUIDs: region.memberUUIDs, name: region.name,
+          anchorUUID: anchor, memberUUIDs: region.memberUUIDs,
+          name: region.kind == .linux ? linuxName(region) : region.name,
           bytes: region.lengthBytes, freedBytes: freed)
       }
       self.init(totalBytes: layout.diskBytes, segments: segments, rows: rows, options: options)

@@ -35,11 +35,10 @@
       public let recognized: Bool
       /// Only the startup container an unfinished installation left.
       public let partial: Bool
-      /// Linux only: false for EFI and Linux partitions with no APFS startup
-      /// container in front of them (an orphan EFI partition left by a test
-      /// or an older installer). Such a run is never an installation or a
-      /// stub: nothing can start it, and only Erase applies.
+      /// A Linux data partition can belong to a system in another region.
       public let hasStartupVolume: Bool
+      /// Derived from the first partition's type, independent of its name.
+      public let startsWithEFI: Bool
       /// The macOS that is running now.
       public let isRunningMacOS: Bool
       /// The partitions in this region, in disk order. Erase deletes exactly
@@ -57,7 +56,8 @@
         kind: Kind, identifier: String? = nil, uuid: String? = nil, offsetBytes: UInt64,
         lengthBytes: UInt64, name: String, freeBytes: UInt64? = nil,
         systemVolumeUUID: String? = nil, recognized: Bool = false, partial: Bool = false,
-        hasStartupVolume: Bool = true, isRunningMacOS: Bool = false, memberUUIDs: [String] = [],
+        hasStartupVolume: Bool = true, startsWithEFI: Bool = false, isRunningMacOS: Bool = false,
+        memberUUIDs: [String] = [],
         eraseRefusal: String? = nil
       ) {
         self.memberUUIDs = memberUUIDs
@@ -73,6 +73,7 @@
         self.recognized = recognized
         self.partial = partial
         self.hasStartupVolume = hasStartupVolume
+        self.startsWithEFI = startsWithEFI
         self.isRunningMacOS = isRunningMacOS
       }
 
@@ -183,7 +184,8 @@
             Region(
               kind: .linux, identifier: part.identifier, uuid: part.uuid,
               offsetBytes: part.offset, lengthBytes: end - part.offset,
-              name: part.name.isEmpty ? "Linux" : part.name, hasStartupVolume: false))
+              name: part.name.isEmpty ? "Linux" : part.name, hasStartupVolume: false,
+              startsWithEFI: part.type == "EFI"))
         default:
           regions.append(
             Region(

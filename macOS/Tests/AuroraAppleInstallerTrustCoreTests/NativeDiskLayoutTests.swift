@@ -117,6 +117,7 @@
       XCTAssertTrue(aurora.hasStartupVolume)
       let orphan = layout.regions[5]
       XCTAssertFalse(orphan.hasStartupVolume)
+      XCTAssertTrue(orphan.startsWithEFI)
       XCTAssertFalse(orphan.recognized)
       XCTAssertFalse(orphan.partial)
       XCTAssertNil(orphan.systemVolumeUUID)

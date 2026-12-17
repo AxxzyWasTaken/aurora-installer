@@ -20,7 +20,7 @@
     mutating func add(
       _ kind: NativeDiskLayout.Kind, _ name: String, _ bytes: UInt64, free: UInt64? = nil,
       recognized: Bool = false, partial: Bool = false, members: Int = 1, refusal: String? = nil,
-      hasStartupVolume: Bool = true
+      hasStartupVolume: Bool = true, startsWithEFI: Bool = false
     ) -> String {
       let identifier = kind == .free ? nil : "disk0s\(number)"
       let uuids = identifier.map { first in
@@ -32,6 +32,7 @@
           kind: kind, identifier: identifier, uuid: identifier.map { "uuid-\($0)" },
           offsetBytes: offset, lengthBytes: bytes, name: name, freeBytes: free,
           recognized: recognized, partial: partial, hasStartupVolume: hasStartupVolume,
+          startsWithEFI: startsWithEFI,
           isRunningMacOS: kind == .macOS && number == 3,
           memberUUIDs: uuids ?? [],
           eraseRefusal: refusal
@@ -123,7 +124,7 @@
       disk.add(.macOS, "Macintosh HD", 260 * gb, free: 110 * gb)
       disk.add(.linux, "Aurora Fedora Remix", 80 * gb, recognized: true)
       let orphan = disk.add(
-        .linux, "EFI - EDGE", 6 * gb, members: 3, hasStartupVolume: false)
+        .linux, "EFI - EDGE", 6 * gb, members: 3, hasStartupVolume: false, startsWithEFI: true)
       let layout = disk.display()
       XCTAssertEqual(
         layout.rows.map(\.name),
@@ -132,25 +133,46 @@
       let row = try XCTUnwrap(layout.row(orphan))
       XCTAssertEqual(row.kind, .otherLinux)
       XCTAssertFalse(row.hasStartupVolume)
+      XCTAssertTrue(row.canReclaimSpace)
       XCTAssertNil(row.startupContainerUUID)
       XCTAssertNil(row.reset)
       XCTAssertEqual(row.detail, "6 GB · no startup volume")
       // Reclaiming the space is the one action, and it deletes all three.
       XCTAssertEqual(row.erase, .available)
+      XCTAssertEqual(row.eraseTarget?.name, row.name)
       XCTAssertEqual(row.eraseTarget?.memberUUIDs.count, 3)
       XCTAssertEqual(EraseSheetText.removes(row), "Removes its 3 partitions (6 GB).")
       XCTAssertFalse(layout.segments.map(\.name).contains("EFI - EDGE"))
       XCTAssertTrue(layout.rows[1].hasStartupVolume)
     }
 
+    func testLinuxDataWithoutEFIIsNotPresentedAsUnused() throws {
+      var disk = LayoutFixture()
+      let id = disk.add(.linux, "EFI - EDGE", 28 * gb, hasStartupVolume: false)
+      disk.add(.free, "Free", 20 * gb)
+      let layout = disk.display()
+      let row = try XCTUnwrap(layout.row(id))
+      XCTAssertFalse(row.canReclaimSpace)
+      XCTAssertEqual(row.name, "Linux partitions")
+      XCTAssertEqual(row.detail, "28 GB")
+      XCTAssertEqual(layout.segments.first { $0.id == id }?.name, row.name)
+      XCTAssertEqual(layout.options.first?.detail, "After Linux partitions. macOS isn’t changed.")
+      XCTAssertEqual(row.erase, .available)
+      XCTAssertEqual(row.eraseTarget?.name, row.name)
+      XCTAssertNil(row.startupContainerUUID)
+      XCTAssertNil(row.reset)
+    }
+
     func testProtectedLinuxPartitionsAreNotPresentedAsUnused() throws {
       var disk = LayoutFixture()
       let reason = "Another installation starts from this EFI partition."
       let id = disk.add(
-        .linux, "EFI - EDGE", 6 * gb, members: 3, refusal: reason, hasStartupVolume: false)
+        .linux, "EFI - EDGE", 6 * gb, members: 3, refusal: reason, hasStartupVolume: false,
+        startsWithEFI: true)
       disk.add(.free, "Free", 20 * gb)
       let layout = disk.display()
       let row = try XCTUnwrap(layout.row(id))
+      XCTAssertFalse(row.canReclaimSpace)
       XCTAssertEqual(row.name, "Linux partitions")
       XCTAssertEqual(row.detail, "6 GB")
       XCTAssertEqual(layout.segments.first { $0.id == id }?.name, row.name)

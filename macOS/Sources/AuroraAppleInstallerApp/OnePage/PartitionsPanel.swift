@@ -204,13 +204,12 @@ struct PartitionRowView: View {
 
   private var eraseButton: some View {
     let erase = row.erase ?? .unavailable(DiskLayoutDisplay.eraseUnavailableReason)
-    // Partitions nothing can start are space to take back, not a system.
-    return Button(row.hasStartupVolume ? "Erase…" : "Reclaim Space…") { onErase(row) }
+    return Button(row.canReclaimSpace ? "Reclaim Space…" : "Erase…") { onErase(row) }
       .partitionRowButton()
       .disabled(!enabled || !erase.isAvailable)
       .help(
         erase.reason
-          ?? (row.hasStartupVolume
+          ?? (!row.canReclaimSpace
             ? "Erase \(row.name) and leave its space free."
             : "Delete these partitions and leave their space free."))
   }
@@ -676,7 +675,7 @@ struct EraseInstallationSheet: View {
       HStack(alignment: .top, spacing: Space.m) {
         InstallationIcon(icon: row.icon, size: 44)
         VStack(alignment: .leading, spacing: Space.xxs) {
-          Text(row.hasStartupVolume ? "Erase \(row.name)?" : "Delete the unused Linux partitions?")
+          Text(row.canReclaimSpace ? "Delete the unused Linux partitions?" : "Erase \(row.name)?")
             .font(InstallerTheme.sheetTitle)
             .accessibilityAddTraits(.isHeader)
             .accessibilityFocused($titleFocused)

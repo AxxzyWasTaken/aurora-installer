@@ -461,8 +461,30 @@ class PinLabelTests(unittest.TestCase):
             ('v1.0.0b10.3', self.MAIN), ('v1.0.0b1.3-rc1', self.MAIN))]
         with mock.patch.object(conformance, 'fetch', return_value=json.dumps(tags).encode()):
             labels = conformance.stage2_aura_labels('1.0.0b1', self.MAIN, '', self.TAG, [])
-            self.assertEqual(labels, ['1.0.0b1-g32dccf02', '1.0.0b1.3'])
+            self.assertEqual(labels, ['1.0.0b1-g32dccf02', '1.0.0b1.3', '1.0.0b1.3-g32dccf02'])
             self.assertEqual(conformance.aura_labels('1.0.0b1', self.MAIN, ''), labels[:1])
+
+    def test_stage2_distro_patch_markers_require_the_exact_tag(self):
+        commit = 'a20f83509823f349ed27460166d2e54b02e7c40f'
+        version = '1.0.0b22'
+        markers = {
+            'ALARM': '##aura_ver##1.0.0b22.1',
+            'Fedora 44': '##aura_ver##1.0.0b22.1',
+            'Fedora 45': '##aura_ver##1.0.0b22.1',
+            'NixOS': '##aura_ver##1.0.0b22.1',
+            'Debian': '##aura_ver##1.0.0b22.1-ga20f8350',
+        }
+        for tagged in (None, commit, self.TAG):
+            tags = [{'name': 'v1.0.0b22.1', 'commit': {'sha': tagged}}] if tagged else []
+            with mock.patch.object(conformance, 'fetch', return_value=json.dumps(tags).encode()):
+                labels = conformance.stage2_aura_labels(version, commit, '', self.TAG, [])
+                stage1 = conformance.aura_labels(version, commit, '')
+            for distro, marker in markers.items():
+                with self.subTest(distro=distro, tagged=tagged):
+                    self.assertEqual(conformance.is_pinned_aura(marker, labels), tagged == commit)
+                    self.assertFalse(conformance.is_pinned_aura(marker, stage1))
+            self.assertFalse(conformance.is_pinned_aura('##aura_ver##1.0.0b22.1-ga20f8351', labels))
+            self.assertFalse(conformance.is_pinned_aura('##aura_ver##1.0.0b22.2-ga20f8350', labels))
 
     def test_stage2_patch_tag_on_a_shared_or_release_commit_stays_stage2_only(self):
         version = '1.0.0b1'

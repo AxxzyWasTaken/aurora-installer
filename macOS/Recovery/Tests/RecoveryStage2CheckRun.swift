@@ -4,28 +4,39 @@ struct RecoveryFailure: Error { let message: String }
 
 @main struct RecoveryStage2CheckRun {
   static func main() throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try manager.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? manager.removeItem(at: root) }
+    let file = root.appendingPathComponent("stage2")
+    let limit = (1 << 20) + 1
     let bundled = Data("aura 1.0.0b21".utf8)
-    let newer = Data("aura 1.0.0b21.3 from the distribution package".utf8)
-    let same = try RecoveryStage2Check.check(installed: bundled, bundled: bundled, limit: 64)
-    precondition(same == .asInstalled)
-    // The 12-17 Aurora Alarm case: pacman installed b21.3 after setup.
-    let updated = try RecoveryStage2Check.check(installed: newer, bundled: bundled, limit: 64)
-    precondition(updated == .updated)
-    let atLimit = try RecoveryStage2Check.check(
-      installed: newer, bundled: bundled, limit: UInt64(newer.count))
-    precondition(atLimit == .updated)
-    for (installed, limit, words) in [
-      (nil as Data?, UInt64(64), "missing"),
-      (Data(), 64, "empty"),
-      (newer, UInt64(newer.count - 1), "larger"),
-    ] {
+    func refuse(_ url: URL, _ words: String) throws {
       do {
-        _ = try RecoveryStage2Check.check(installed: installed, bundled: bundled, limit: limit)
-        preconditionFailure("Unbootable Stage 2 accepted: \(words)")
+        _ = try RecoveryStage2Check.update(at: url, bundled: bundled, limit: UInt64(limit))
+        preconditionFailure("Stage 2 accepted: \(words)")
       } catch let failure as RecoveryFailure {
         precondition(failure.message.contains(words), failure.message)
       }
     }
-    print("PASS Stage 2 updated by the distribution restarts; missing, empty or oversized does not")
+
+    try refuse(file, "missing")
+    try refuse(root, "could not be read")
+    try Data().write(to: file)
+    try refuse(file, "empty")
+    for bytes in [bundled, Data("aura 1.0.0b21.3".utf8), Data(repeating: 1, count: limit)] {
+      try bytes.write(to: file)
+      let installed = try RecoveryStage2Check.update(
+        at: file, bundled: bundled, limit: UInt64(limit))
+      precondition(installed == (bytes == bundled ? nil : bytes))
+    }
+    let link = root.appendingPathComponent("link")
+    try manager.createSymbolicLink(at: link, withDestinationURL: file)
+    try refuse(link, "could not be read")
+    let handle = try FileHandle(forWritingTo: file)
+    try handle.truncate(atOffset: UInt64(limit + 1))
+    try handle.close()
+    try refuse(file, "larger")
+    print("PASS bounded Stage 2 reads and restart diagnostics")
   }
 }

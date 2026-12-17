@@ -1013,14 +1013,10 @@ enum RecoveryActions {
     let config = try configuration.get()
     let bundled = try asset("raw/boot.bin", manifest: manifest())
     let target = try esp().appendingPathComponent(config.stage2Path)
-    let installed = try? Data(contentsOf: target)
     let limit =
       AuraBootMode(recorded: config.bootMode) == .macho
       ? ExecuteWindow.auraSlot : MachOBootObject.maximumCustomStage2Bytes
-    if try RecoveryStage2Check.check(installed: installed, bundled: bundled, limit: limit)
-      == .updated,
-      let installed
-    {
+    if let installed = try RecoveryStage2Check.update(at: target, bundled: bundled, limit: limit) {
       InstallerLog.shared.append(
         "Stage 2 at \(config.stage2Path) was updated since setup (SHA-256 \(hash(installed)); setup installed \(hash(bundled))). Restarting with the updated one."
       )

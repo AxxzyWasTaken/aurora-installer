@@ -109,6 +109,22 @@ class FixtureTests(unittest.TestCase):
         for machine in MACHINES.values():
             self.assertIn(machine['soc'], CONSTRAINTS['chip_ids'])
 
+    def test_expected_cells_cover_the_default_matrix(self):
+        expected = json.loads((HERE / 'fixtures/expected.json').read_text())['cells']
+        keys = [f"{machine['name']}/{mode}/{distro}" for machine in MACHINES.values()
+                for mode in conformance.MODES for distro in conformance.DISTROS]
+        self.assertCountEqual(keys, expected.keys())
+
+    def test_m3_max_dry_run_inputs(self):
+        for board in ('j514c', 'j516c'):
+            machine = MACHINES[board + '-synthetic']
+            for mode in ('fresh', 'side-by-side'):
+                with self.subTest(board=board, mode=mode):
+                    request = conformance.swift_machine(machine, mode, CONSTRAINTS)
+                    self.assertEqual(request['deviceIdentifier'], 'apple,' + board)
+                    self.assertEqual(request['hardware']['chipID'], 0x6031)
+                    self.assertEqual(request['hardware']['macOSVersion'], '27.2')
+
     def test_fresh_mode_keeps_only_macos(self):
         for name, machine in MACHINES.items():
             if not machine['disk']:
@@ -438,6 +454,30 @@ class PinLabelTests(unittest.TestCase):
         self.assertTrue(conformance.is_pinned_aura('##aura_ver##1.0.0b1-g0ca7bf85', labels))
         self.assertTrue(conformance.is_pinned_aura('##aura_ver##1.0.0b1', labels))
         self.assertFalse(conformance.is_pinned_aura('##aura_ver##1.0.0b10', labels))
+
+    def test_stage2_patch_tag_must_match_the_commit_and_version_family(self):
+        tags = [{'name': name, 'commit': {'sha': sha}} for name, sha in (
+            ('v1.0.0b1.3', self.MAIN), ('v1.0.0b1.4', self.TAG),
+            ('v1.0.0b10.3', self.MAIN), ('v1.0.0b1.3-rc1', self.MAIN))]
+        with mock.patch.object(conformance, 'fetch', return_value=json.dumps(tags).encode()):
+            labels = conformance.stage2_aura_labels('1.0.0b1', self.MAIN, '', self.TAG, [])
+            self.assertEqual(labels, ['1.0.0b1-g32dccf02', '1.0.0b1.3'])
+            self.assertEqual(conformance.aura_labels('1.0.0b1', self.MAIN, ''), labels[:1])
+
+    def test_stage2_patch_tag_on_a_shared_or_release_commit_stays_stage2_only(self):
+        version = '1.0.0b1'
+        patch = version + '.3'
+        for shared, release in ((True, False), (False, True), (True, True)):
+            names = ['v' + patch] + (['v' + version] if release else [])
+            tags = [{'name': name, 'commit': {'sha': self.MAIN}} for name in names]
+            with self.subTest(shared=shared, release=release), mock.patch.object(
+                    conformance, 'fetch', return_value=json.dumps(tags).encode()):
+                base = self.MAIN if shared else self.TAG
+                stage1 = conformance.aura_labels(version, base, '')
+                labels = conformance.stage2_aura_labels(version, self.MAIN, '', base, stage1)
+                self.assertIn(patch, labels)
+                self.assertNotIn(patch, stage1)
+                self.assertEqual(labels[0], version if release else version + '-g32dccf02')
 
     def test_post_tag_count_must_match_git_history(self):
         compare = {'status': 'ahead', 'ahead_by': 4, 'behind_by': 0}

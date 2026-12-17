@@ -360,22 +360,30 @@ def synthetic_disk():
 
 def stage2_contents(data):
     """The aura version marker, device trees and U-Boot carried by a Stage 2 file."""
-    end = data.rfind(b'STACKBOT') + 8
+    marker = data.rfind(b'STACKBOT')
+    if marker < 0:
+        raise ValueError('missing Stage 2 STACKBOT marker')
+    end = marker + 8
     version = set(m.decode() for m in re.findall(rb'##(?:aura|m1n1)_ver##[ -~]*', data[:end]))
     trees, uboot, position = [], None, end
     while 0 < position < len(data):
         if data[position:position + 2] == b'\x1f\x8b':
             stream = zlib.decompressobj(16 + 15)
-            blob = stream.decompress(data[position:])
+            try:
+                blob = stream.decompress(data[position:])
+            except zlib.error as error:
+                raise ValueError('invalid Stage 2 gzip member') from error
+            if not stream.eof:
+                raise ValueError('truncated Stage 2 gzip member')
             used = len(data) - position - len(stream.unused_data)
             if blob[:4] == b'\xd0\x0d\xfe\xed':
-                trees.append(fdt_root(blob))
+                trees.append(fdt_root(blob[:fdt_size(blob, 0)]))
             elif blob[0x38:0x3c] == b'ARM\x64':
                 found = re.search(rb'U-Boot (20[0-9.]+[-+a-z0-9]*)', blob)
                 uboot = found.group(1).decode() if found else 'unlabelled'
             position += used
         elif data[position:position + 4] == b'\xd0\x0d\xfe\xed':
-            size = int.from_bytes(data[position + 4:position + 8], 'big')
+            size = fdt_size(data, position)
             trees.append(fdt_root(data[position:position + size]))
             position += size
         elif data[position:position + 1] == b'\0':
@@ -396,6 +404,14 @@ def check_uefi_archive(path, supported):
     missing = set(supported) - boards
     if missing:
         raise ValueError('UEFI archive lacks device trees for ' + ', '.join(sorted(missing)))
+
+
+def fdt_size(data, offset):
+    size = int.from_bytes(data[offset + 4:offset + 8], 'big')
+    # The root parser needs at least the first four header fields.
+    if size < 16 or size > len(data) - offset:
+        raise ValueError('invalid Stage 2 device tree length')
+    return size
 
 
 def fdt_root(blob):

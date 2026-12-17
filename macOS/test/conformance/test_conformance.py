@@ -183,6 +183,33 @@ class Stage2Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Aura'):
             conformance.check_uefi_archive(archive(blob.replace(b'aura_ver', b'no_label')), models)
 
+    def test_uefi_archive_requires_the_whole_compressed_member(self):
+        aura = b'##aura_ver##1.0.0b21\0STACKBOT'
+        tree = gzip.compress(fdt('apple,j514c'))
+        uboot = gzip.compress(bytes(0x38) + b'ARM\x64U-Boot 2026.07')
+
+        def verify(data):
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, 'w') as archive:
+                archive.writestr('esp/m1n1/boot.bin', data)
+            conformance.check_uefi_archive(stream, ['apple,j514c'])
+
+        verify(aura + tree + uboot)
+        with self.assertRaisesRegex(ValueError, 'STACKBOT'):
+            verify(tree + uboot)
+        with self.assertRaisesRegex(ValueError, 'gzip'):
+            verify(aura + tree + uboot[:-1] + bytes([uboot[-1] ^ 1]))
+        for missing in range(1, 9):
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, 'gzip'):
+                verify(aura + tree + uboot[:-missing])
+
+    def test_stage2_rejects_incomplete_device_trees(self):
+        aura = b'##aura_ver##1.0.0b21\0STACKBOT'
+        tree = fdt('apple,j514c')
+        for data in (tree[:-1], gzip.compress(tree[:-1]), tree[:4] + bytes(4)):
+            with self.subTest(length=len(data)), self.assertRaisesRegex(ValueError, 'device tree'):
+                conformance.stage2_contents(aura + data)
+
     def test_reads_device_trees_uboot_and_version(self):
         uboot = bytearray(0x100)
         uboot[0x38:0x3c] = b'ARM\x64'

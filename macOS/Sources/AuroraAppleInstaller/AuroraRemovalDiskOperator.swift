@@ -510,7 +510,10 @@
       else { throw RemovalFailure(message: "The disk identity changed. Removal stopped.") }
     }
 
-    private func mutate(_ arguments: [String]) throws { _ = try run(arguments) }
+    private func mutate(_ arguments: [String]) throws {
+      try Task.checkCancellation()
+      _ = try run(arguments)
+    }
     private func plist(_ arguments: [String]) throws -> [String: Any] {
       guard
         let value = try PropertyListSerialization.propertyList(from: run(arguments), format: nil)

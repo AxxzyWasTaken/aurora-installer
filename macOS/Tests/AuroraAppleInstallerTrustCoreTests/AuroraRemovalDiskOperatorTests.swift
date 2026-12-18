@@ -346,6 +346,26 @@
       }
     }
 
+    func testCancellationDuringIdentityLookupStopsBeforeMutation() async throws {
+      let task = Task {
+        let model = F.alarm()
+        let fake = FakeDiskutil(model)
+        var disk = fake.makeOperator()
+        let command = disk.commands
+        disk.commands = { arguments in
+          let result = try command(arguments)
+          if arguments.first == "info" { withUnsafeCurrentTask { $0?.cancel() } }
+          return result
+        }
+        do {
+          try disk.erasePartition(model.partitions[3], disk: model.disk)
+          XCTFail("Cancelled removal continued")
+        } catch is CancellationError {}
+        XCTAssertEqual(fake.log, [["info", "-plist", "disk0s4"]])
+      }
+      try await task.value
+    }
+
     func testMutationsUseTheValidatedBSDIdentifierOnlyAfterProvingIdentity() throws {
       let model = F.alarm()
       let fake = FakeDiskutil(model)

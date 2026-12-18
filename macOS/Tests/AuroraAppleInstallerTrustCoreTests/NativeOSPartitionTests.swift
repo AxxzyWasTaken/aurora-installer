@@ -111,6 +111,23 @@
       XCTAssertEqual(fixture.commands.count, 4)
     }
 
+    func testResumeRefusesMovedESPWithTheSameUUIDNameAndSize() throws {
+      let fixture = try Fixture()
+      defer { fixture.remove() }
+      fixture.cancelAfterFirstReceipt = true
+      XCTAssertThrowsError(try fixture.prepare())
+      XCTAssertEqual(fixture.commands.count, 2)
+      fixture.cancelAfterFirstReceipt = false
+      let parts = fixture.snapshot.partitions
+      let index = try XCTUnwrap(parts.firstIndex { $0.identifier == "disk0s9" })
+      let saved = fixture.snapshot.partitions[index]
+      fixture.snapshot.partitions[index] = RemovalPartition(
+        identifier: saved.identifier, uuid: saved.uuid, type: saved.type,
+        offset: saved.offset + 4096, size: saved.size, name: saved.name)
+      XCTAssertThrowsError(try fixture.prepare())
+      XCTAssertEqual(fixture.commands.count, 2)
+    }
+
     func testMountedFATLabelCanAppearWithoutAdmittingAnotherLayoutChange() throws {
       let fixture = try Fixture()
       defer { fixture.remove() }

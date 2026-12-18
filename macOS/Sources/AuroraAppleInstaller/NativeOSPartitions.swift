@@ -113,6 +113,7 @@
           defer { errors.cancel() }
           let exited = DispatchSemaphore(value: 0)
           process.terminationHandler = { _ in exited.signal() }
+          try Task.checkCancellation()
           let log = InstallerProcessLog.begin(executable, arguments)
           do { try process.run() } catch {
             log?.failed("Couldn't start")

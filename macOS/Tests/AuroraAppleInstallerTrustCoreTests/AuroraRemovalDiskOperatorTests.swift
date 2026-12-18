@@ -328,6 +328,24 @@
       }
     }
 
+    func testReusedPartitionNameOrChangedExtentStopsBeforeMutation() throws {
+      let model = F.alarm()
+      let esp = model.partitions[3]
+      for change: [String: Any] in [
+        ["DeviceIdentifier": "disk0s9"], ["ParentWholeDisk": "disk1"],
+        ["Content": "Apple_APFS_Recovery"], ["DiskUUID": F.id(98)],
+        ["PartitionMapPartitionOffset": model.partitions[2].offset],
+        ["Size": esp.size - 4096],
+      ] {
+        let fake = FakeDiskutil(model)
+        fake.override["info -plist disk0s4"] = change
+        let disk = fake.makeOperator()
+        XCTAssertThrowsError(try disk.snapshot())
+        XCTAssertThrowsError(try disk.erasePartition(esp, disk: model.disk))
+        XCTAssertFalse(fake.log.contains { $0.first == "eraseVolume" })
+      }
+    }
+
     func testMutationsUseTheValidatedBSDIdentifierOnlyAfterProvingIdentity() throws {
       let model = F.alarm()
       let fake = FakeDiskutil(model)
@@ -644,6 +662,7 @@
         return root
       case "info -plist \(model.disk)":
         return [
+          "DeviceIdentifier": model.disk,
           "Internal": true, "WholeDisk": true, "VirtualOrPhysical": "Physical",
           "Content": "GUID_partition_scheme", "DeviceTreePath": model.devicePath,
           "Size": model.diskSize,
@@ -653,7 +672,13 @@
           "AllDisksAndPartitions": [
             [
               "DeviceIdentifier": model.disk, "Content": "GUID_partition_scheme",
-              "Partitions": model.partitions.map { ["DeviceIdentifier": $0.identifier] },
+              "Size": model.diskSize,
+              "Partitions": model.partitions.map { part -> [String: Any] in
+                [
+                  "DeviceIdentifier": part.identifier, "Content": part.type,
+                  "Size": part.size, "DiskUUID": part.uuid,
+                ]
+              },
             ]
           ]
         ]

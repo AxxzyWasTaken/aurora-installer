@@ -181,6 +181,16 @@
       XCTAssertThrowsError(try fixture.prepare())
     }
 
+    func testChangedResolutionAfterFormatStopsBeforeAnotherCommand() throws {
+      let fixture = try Fixture()
+      defer { fixture.remove() }
+      fixture.fault = "formatted"
+      XCTAssertThrowsError(try fixture.prepare())
+      XCTAssertEqual(fixture.commands.map { $0.0 }, ["/usr/sbin/diskutil", "/sbin/newfs_msdos"])
+      XCTAssertThrowsError(try fixture.prepare())
+      XCTAssertEqual(fixture.commands.count, 2)
+    }
+
     func testForeignPartitionChangedOwnerOrUnexpectedDiskChangesStopWrites() throws {
       for fault in ["foreign", "owner", "offset", "size", "unrelated", "replaced"] {
         let fixture = try Fixture()
@@ -255,6 +265,9 @@
               return result
             },
             verifyPartition: { part, disk in
+              if self.fault == "formatted" && self.commands.count == 2 && part.type == "EFI" {
+                throw NativeOSPartitionError.changedLayout
+              }
               XCTAssertEqual(disk, "disk0")
               XCTAssertTrue(
                 self.snapshot.partitions.contains { $0.identifier == part.identifier && $0 == part }

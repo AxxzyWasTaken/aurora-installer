@@ -31,6 +31,7 @@ import subprocess
 import time
 import sys
 import tempfile
+import unicodedata
 import urllib.error
 import urllib.request
 import zipfile
@@ -259,6 +260,20 @@ class RemoteZip:
 
 
 # ---------------------------------------------------------------- catalogs
+
+def shared_model(models, profile):
+    """A single archive and metadata file can represent only matching enabled models."""
+    enabled = [m for m in models if m['status'] == 'enabled']
+    if not enabled:
+        raise ValueError('%s: no enabled models' % profile)
+    first = enabled[0]
+    for model in enabled[1:]:
+        for key in ('payloadArtifact', 'payloadDigest', 'metadataArtifact', 'metadataDigest', 'evidenceRevision'):
+            if model.get(key) != first.get(key):
+                raise ValueError('%s: cannot share %s between %s and %s' % (
+                    profile, key, first['deviceIdentifier'], model['deviceIdentifier']))
+    return first
+
 
 def load_catalog(base, profile, cache, trust_root=None):
     """Fetch and authenticate a profile's signed catalog with the app's trust root
@@ -586,11 +601,12 @@ def evaluate(machine, mode, distro, dry, context):
         checks.extend(confined_stage2_checks(machine, dry, profiles, stage2_labels))
 
     # 5. U-Boot and aura pins: the distro branch, and the published image's sources
-    branch, built = context['branches'][distro], context['built'][distro]
     stage2 = pins.get('aura_stage2', pins['aura'])
-    for label, sources, scope in (('branch', branch, 'distro'), ('published image', built, 'published')):
+    matched = 'Stage 1 %s, Stage 2 %s and U-Boot %s' % (pins['aura'][:12], stage2[:12], pins['u_boot'][:12])
+
+    def pin_problems(sources):
         if sources is None:
-            continue
+            return ['missing image source revision']
         problems = []
         if sources['u_boot'] != pins['u_boot']:
             problems.append('U-Boot %s, pin %s' % ((sources['u_boot'] or '?')[:12], pins['u_boot'][:12]))
@@ -599,9 +615,14 @@ def evaluate(machine, mode, distro, dry, context):
             problems.append('Stage 1 %s, pin %s' % ((stage1 or '?')[:12], pins['aura'][:12]))
         if sources['aura'] != stage2:
             problems.append('Stage 2 %s, pin %s' % ((sources['aura'] or '?')[:12], stage2[:12]))
-        checks.append(check(label + ' pins', not problems, '; '.join(problems) or
-                            'Stage 1 %s, Stage 2 %s and U-Boot %s' % (
-                                pins['aura'][:12], stage2[:12], pins['u_boot'][:12]), scope=scope))
+        return problems
+
+    branch = context['branches'][distro]
+    if branch is not None:
+        problems = pin_problems(branch)
+        checks.append(check('branch pins', not problems, '; '.join(problems) or matched, scope='distro'))
+    problems = ['%s: %s' % (d, problem) for d in desktops for problem in pin_problems(profiles[d]['sources'])]
+    checks.append(check('published image pins', not problems, '; '.join(problems) or matched, scope='published'))
     parity = context['parity']
     lag = parity['lagging'].get(distro)
     checks.append(check('distro parity', not lag, lag or 'kernel, aura and U-Boot match the other distributions',
@@ -775,12 +796,18 @@ def plan_check(machine, mode, result, firmware):
     kinds = ('free', 'resize')
     candidates = [c for c in result['candidates'] if c['kind'] in kinds]
     planned = [c for c in candidates if 'plan' in c]
+    if not candidates:
+        return dict(check('plan', False, 'no free or resize candidates'), reason='no candidates')
+    for candidate in candidates:
+        if 'plan' not in candidate and candidate.get('insufficient_space') is not True:
+            detail = '%s %s: %s' % (candidate['kind'], candidate['source'], candidate.get('plan_error', 'missing plan'))
+            return dict(check('plan', False, detail), reason='planner error')
     if not planned:
         refused = '; '.join('%s %s: %s' % (c['kind'], c['source'], c.get('plan_error')) for c in candidates)
         a = macos['apfs']
         floor = min((c['minimum_install_bytes'] for c in candidates), default=0)
         short = (a['capacity'] - a['free']) + 38_000_000_000 + floor - a['capacity']
-        refusal = check('plan', False, 'no space for a new install: ' + (refused or 'no free or shrinkable space') +
+        refusal = check('plan', False, 'no space for a new install: ' + refused +
                         container_summary(macos) + ('; free about %.1f GB more in macOS to fit the smallest install' % (
                             short / 1e9) if short > 0 else ''))
         refusal['reason'] = 'no plan'
@@ -982,10 +1009,10 @@ def main():
             profile = '%s-%s' % (distro, desktop)
             catalog, verified = load_catalog(args.catalogs, profile, args.cache, args.trust_root)
             enabled = {m['deviceIdentifier'] for m in catalog['models'] if m['status'] == 'enabled'}
-            model = next(m for m in catalog['models'] if m['status'] == 'enabled')
+            model = shared_model(catalog['models'], profile)
             artifact = model['payloadArtifact']
-            parts = [(p['sourceURL'], p['sizeBytes']) for p in artifact.get('parts') or []] or [
-                (artifact['sourceURL'], artifact['sizeBytes'])]
+            artifacts = payload_parts(model)
+            parts = [(p['sourceURL'], p['sizeBytes']) for p in artifacts]
             remote = RemoteZip(parts, args.cache)
             members = remote.members()
             metadata = fetch(model['metadataArtifact']['sourceURL'], args.cache)
@@ -1006,33 +1033,32 @@ def main():
                 confined = {name: stage2_contents(z.read(name)) for name in z.namelist()
                             if CONFINED_MEMBER.fullmatch(name)}
             public_state = {url: (lambda r: True if r[0] and r[1] in (size, -1) else r)(public(url)) for url, size in parts}
-            digest = None
             if args.verify_digests:
-                verify_parts(profile, payload_parts(model), args.digests)
-            if args.digests:
-                results = [json.loads((Path(args.digests) / (p['fileName'] + '.result')).read_text())
-                           for p in payload_parts(model) if (Path(args.digests) / (p['fileName'] + '.result')).exists()]
-                if len(results) == len(payload_parts(model)):
-                    bad = [r['file'] for r in results if not r['ok']]
-                    digest = {'ok': not bad, 'detail': 'digest mismatch: ' + ', '.join(bad) if bad else 'all part digests match'}
+                verify_parts(profile, artifacts, args.digests)
+            digest = digest_summary(artifacts, args.digests) if args.digests else None
             source = model.get('evidenceRevision', '')
             run = re.search(r'(\d+)$', source)
             image = json.loads(fetch('https://api.github.com/repos/aurora-silicon/%s/actions/runs/%s' % (repo, run.group(1)),
                                      args.cache, github_headers())) if run else {}
+            sha = image.get('head_sha')
+            sources = distro_sources_from(published_sources(repo, sha, args.cache)) if sha else None
             profiles[distro][desktop] = {
                 'enabled': enabled, 'verified': verified, 'metadata': metadata, 'digest_id': model['payloadDigest'],
                 'archive': archive, 'payload': {'stage1_versions': stage1_version(stage1), 'stage2': stage2,
                                                 'confined_stage2': confined, 'public': public_state,
                                                 'digest': digest},
-                'image_source': image.get('head_sha'), 'payload_name': artifact['fileName'],
+                'image_source': sha, 'sources': sources, 'payload_name': artifact['fileName'],
             }
-        sha = profiles[distro][DESKTOPS_BY_DISTRO[distro][0]]['image_source']
-        built[distro] = distro_sources_from(published_sources(repo, sha, args.cache)) if sha else None
+        # The distro-wide fallback is valid only when the desktops agree.
+        values = [p['sources'] for p in profiles[distro].values()]
+        built[distro] = values[0] if all(v == values[0] for v in values) else None
+        if not branches[distro] and not built[distro]:
+            raise SystemExit('%s: no common image sources for kernel and parity checks; supply --distro' % distro)
         kernels[distro] = kernel_facts(distro, branches[distro] or built[distro], args.cache)
 
     parity = distro_parity({d: branches[d] or built[d] for d in distros}, args.cache)
     context = {'parity': parity, 'pins': pins, 'constraints': constraints, 'profiles': profiles, 'branches': branches,
-               'built': built, 'kernels': kernels, 'stage1_caution': stage1_caution_list()}
+               'kernels': kernels, 'stage1_caution': stage1_caution_list()}
     cells = []
     for machine in machines:
         for mode in MODES:
@@ -1098,16 +1124,71 @@ def payload_parts(model):
     """The files a payload is published as, each with the digest the catalog
     gives it. An unsplit payload is one file whose digest is payloadDigest."""
     artifact = model['payloadArtifact']
-    return artifact.get('parts') or [{'sourceURL': artifact['sourceURL'], 'fileName': artifact['fileName'],
-                                      'sizeBytes': artifact['sizeBytes'], 'sha256': model['payloadDigest']}]
+    # Match SignedSupportCatalog and PinnedInstallerArtifact before any range
+    # requests or digest cache lookups. The ZIP reader only sees the part sum.
+    parts = artifact.get('parts')
+    if parts is not None and (not isinstance(parts, list) or not 2 <= len(parts) <= 16):
+        raise ValueError('invalid payload part count')
+    names = set()
+    for item in [artifact] + (parts or []):
+        name, size = item['fileName'], item['sizeBytes']
+        if (not isinstance(name, str) or name in ('', '.', '..') or len(name.encode()) > 255
+                or any(c in name for c in ('/', '\\', '\x00'))):
+            raise ValueError('invalid payload file name')
+        key = unicodedata.normalize('NFC', name)
+        if key in names:
+            raise ValueError('duplicate payload file name: ' + name)
+        names.add(key)
+        if type(size) is not int or not 0 < size < 2**64:
+            raise ValueError('invalid payload size: ' + name)
+    if parts is None:
+        return [{'sourceURL': artifact['sourceURL'], 'fileName': artifact['fileName'],
+                 'sizeBytes': artifact['sizeBytes'], 'sha256': model['payloadDigest']}]
+    if sum(p['sizeBytes'] for p in parts) != artifact['sizeBytes']:
+        raise ValueError('payload part sizes do not match the archive size')
+    return parts
+
+
+def digest_path(part, directory):
+    # A catalog file name can already occupy the entire 255-byte component.
+    # Keep short legacy names and isolate hashed keys from literal names.
+    name = part['fileName']
+    result = name + '.result'
+    if len(result.encode()) <= 255:
+        return Path(directory) / result
+    return Path(directory) / 'by-name' / (hashlib.sha256(name.encode()).hexdigest() + '.result')
+
+
+def cached_digest(part, directory):
+    """Return a measured match, mismatch, or None for missing or stale evidence."""
+    path = digest_path(part, directory)
+    try:
+        result = json.loads(path.read_text())
+    except (FileNotFoundError, ValueError):
+        return None
+    if not isinstance(result, dict) or (
+            result.get('file') != part['fileName'] or result.get('sourceURL') != part['sourceURL']
+            or result.get('expected') != part['sha256'] or result.get('expected_bytes') != part['sizeBytes']):
+        return None
+    return result.get('sha256') == part['sha256'] and result.get('bytes') == part['sizeBytes']
+
+
+def digest_summary(parts, directory):
+    results = [(p['fileName'], cached_digest(p, directory)) for p in parts]
+    bad = [name for name, ok in results if ok is False]
+    if bad:
+        return {'ok': False, 'detail': 'digest mismatch: ' + ', '.join(bad)}
+    if not results or any(ok is None for _, ok in results):
+        return None
+    return {'ok': True, 'detail': 'all part digests match'}
 
 
 def verify_parts(profile, parts, directory):
     """Stream each payload part once and record whether it matches the catalog."""
-    Path(directory).mkdir(parents=True, exist_ok=True)
     for part in parts:
-        out = Path(directory) / (part['fileName'] + '.result')
-        if out.exists():
+        out = digest_path(part, directory)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if cached_digest(part, directory):
             continue
         digest, count = hashlib.sha256(), 0
         with urlopen(part['sourceURL'], timeout=300) as response:
@@ -1119,6 +1200,7 @@ def verify_parts(profile, parts, directory):
                 count += len(block)
         got = 'sha256:' + digest.hexdigest()
         out.write_text(json.dumps({'profile': profile, 'file': part['fileName'], 'bytes': count, 'sha256': got,
+                                   'sourceURL': part['sourceURL'],
                                    'expected': part['sha256'], 'expected_bytes': part['sizeBytes'],
                                    'ok': got == part['sha256'] and count == part['sizeBytes']}))
 

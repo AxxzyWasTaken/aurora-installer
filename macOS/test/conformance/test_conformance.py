@@ -1,12 +1,14 @@
 """Offline checks of the conformance harness: fixture privacy, mode derivation,
 Stage 2 parsing and the plan and verdict rules. No network, no Swift build."""
 import gzip
+import hashlib
 import importlib.util
 import io
 import json
 from pathlib import Path
 import re
 import struct
+import tempfile
 import unittest
 import zipfile
 from unittest import mock
@@ -329,12 +331,13 @@ class RuleTests(unittest.TestCase):
             'profiles': {'arch': {d: {'enabled': {'apple,j700'}, 'verified': True, 'payload': payload}
                                   for d in conformance.DESKTOPS}},
             'branches': {'arch': {'aura': '56299352d9f4e4569de188700ead26544a2b37b4', 'u_boot': pin_uboot}},
-            'built': {'arch': {'aura': pin_aura, 'u_boot': pin_uboot}},
             'parity': {'lagging': {'arch': 'aura 56299352d9f4 is 95 commits behind fedora 5a244b5bcbaf'}},
             'kernels': {'arch': {'commit': '9125b3147583', 'has_board': {'apple,j700': True}, 'ok': True,
                                  'detail': 'kernel 9125b3147583 has %(board)s'}},
             'stage1_caution': {},
         }
+        for profile in context['profiles']['arch'].values():
+            profile['sources'] = {'aura': pin_aura, 'u_boot': pin_uboot}
         return machine, dry, context
 
     def test_independent_checkout_requires_an_immutable_aura_ref(self):
@@ -348,6 +351,22 @@ class RuleTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 conformance.stage2_pin(bad, gitlink)
 
+    def test_published_pins_cover_every_desktop(self):
+        for desktop in conformance.DESKTOPS:
+            for field in ('aura_stage1', 'aura', 'u_boot', None):
+                with self.subTest(desktop=desktop, field=field):
+                    machine, dry, context = self.boot_fixture()
+                    profile = context['profiles']['arch'][desktop]
+                    if field:
+                        profile['sources'][field] = 'bad'
+                    else:
+                        profile['sources'] = None
+                    checks = conformance.evaluate(machine, 'fresh', 'arch', dry, context)
+                    result = next(c for c in checks if c['check'] == 'published image pins')
+                    self.assertFalse(result['ok'])
+                    self.assertIn(desktop, result['detail'])
+                    self.assertNotIn(result, conformance.at_pin_checks(checks, True))
+
     def test_distinct_stage_pins(self):
         machine, dry, context = self.boot_fixture()
         pins = context['pins']
@@ -357,7 +376,8 @@ class RuleTests(unittest.TestCase):
             'aura': {'commit': stage2, 'extra_sources': {'aura-stage1': {'commit': pins['aura']}}},
             'uboot-aurora': {'commit': pins['u_boot']},
         })
-        context['built']['arch'] = sources
+        for profile in context['profiles']['arch'].values():
+            profile['sources'] = sources
         context['branches']['arch'] = dict(sources)
         payload = next(iter(context['profiles']['arch'].values()))['payload']
         normal = payload['stage2']['j700ap']
@@ -378,7 +398,7 @@ class RuleTests(unittest.TestCase):
             with self.subTest(check=key):
                 self.assertTrue(checks[key])
         normal['versions'], payload['stage1_versions'] = payload['stage1_versions'], normal['versions']
-        context['built']['arch']['aura_stage1'] = stage2
+        sources['aura_stage1'] = stage2
         context['branches']['arch']['aura'] = pins['aura']
         checks = results()
         self.assertFalse(checks['published stage1'])
@@ -436,7 +456,7 @@ class RuleTests(unittest.TestCase):
                     result = plan({**good, desktop: dict(good[desktop], candidates=candidates)})
                     self.assertFalse(result['ok'])
                     self.assertIn(desktop, result['detail'])
-                    reason = 'invalid extent' if candidates == [overlap] else 'no plan'
+                    reason = 'invalid extent' if candidates == [overlap] else 'no candidates'
                     self.assertEqual(result['failed_desktops'], {desktop: reason})
 
     def test_expected_refusal_only_covers_the_recorded_desktop_and_reason(self):
@@ -473,7 +493,10 @@ class RuleTests(unittest.TestCase):
             return conformance.plan_check(machine, 'fresh', {'candidates': choices}, {'stub_bytes': gib})
 
         self.assertTrue(check(best, resize)['ok'])
-        self.assertTrue(check(best, dict(kind='resize', plan_error='refused'))['ok'])
+        refused = dict(kind='resize', source='macOS', plan_error='refused')
+        self.assertTrue(check(best, dict(refused, insufficient_space=True))['ok'])
+        self.assertEqual(check(best, refused)['reason'], 'planner error')
+        self.assertEqual(check(refused, best)['reason'], 'planner error')
         for bad in (free(end - 4096, 20 * gib, 'overlap'), free(disk['size'], 20 * gib, 'outside'),
                     dict(resize, minimum_container_bytes=resize['minimum_container_bytes'] + 4096),
                     dict(resize, plan=dict(resize['plan'], offset_bytes=end + 40 * gib))):
@@ -505,10 +528,22 @@ class RuleTests(unittest.TestCase):
                                   'plan': {'offset_bytes': start, 'length_bytes': 30 << 30, 'os_partitions': []}}]}
         self.assertFalse(conformance.plan_check(machine, 'fresh', result, firmware)['ok'])
 
-    def test_no_candidate_reports_the_shortfall(self):
+    def test_only_typed_space_refusals_are_expected(self):
+        machine = MACHINES['m2']
+        refusal = dict(kind='resize', source='disk0s2', minimum_install_bytes=14 << 30,
+                       plan_error='insufficientSpace(requiredBytes: 1, availableBytes: 0)')
+        short = dict(refusal, insufficient_space=True)
+        for error in (refusal, dict(refusal, insufficient_space=1), dict(refusal, plan_error='invalidRequestedLength')):
+            for choices in ([error], [short, error], [error, short]):
+                with self.subTest(choices=choices):
+                    result = conformance.plan_check(machine, 'side-by-side', {'candidates': choices}, {'stub_bytes': 0})
+                    self.assertEqual(result.get('reason'), 'planner error')
+                    self.assertIn(error['plan_error'], result['detail'])
+
+    def test_space_refusal_reports_the_shortfall(self):
         machine = MACHINES['m2']
         result = {'candidates': [{'kind': 'resize', 'source': 'disk0s2', 'length_bytes': 1, 'minimum_install_bytes':
-                                  14 << 30, 'minimum_container_bytes': 0, 'plan_error': 'invalidRequestedLength'}]}
+                                  14 << 30, 'minimum_container_bytes': 0, 'plan_error': 'shortfall', 'insufficient_space': True}]}
         check = conformance.plan_check(machine, 'side-by-side', result, {'stub_bytes': 0})
         self.assertFalse(check['ok'])
         self.assertIn('free about', check['detail'])
@@ -565,11 +600,109 @@ class PayloadPartTests(unittest.TestCase):
                                                              'fileName': 'p.zip', 'sizeBytes': 3,
                                                              'sha256': 'sha256:' + 'a' * 64}])
 
-    def test_a_split_payload_keeps_its_parts(self):
-        parts = [{'sourceURL': 'u', 'fileName': 'p.zip.part00', 'sizeBytes': 1, 'sha256': 'sha256:' + 'b' * 64}]
-        model = {'payloadDigest': 'sha256:' + 'a' * 64, 'payloadArtifact': {
-            'sourceURL': 'x', 'fileName': 'p.zip', 'sizeBytes': 1, 'parts': parts}}
-        self.assertEqual(conformance.payload_parts(model), parts)
+    def split_model(self, count):
+        parts = [dict(sourceURL='https://example.invalid/%d' % i, fileName='p.zip.part%d' % i,
+                      sizeBytes=1, sha256='sha256:' + 'b' * 64) for i in range(count)]
+        return dict(payloadDigest='sha256:' + 'a' * 64, payloadArtifact=dict(
+            sourceURL='https://example.invalid/p.zip', fileName='p.zip', sizeBytes=count, parts=parts))
+
+    def test_split_count_matches_the_signed_catalog_reader(self):
+        for count in range(18):
+            with self.subTest(count=count):
+                model = self.split_model(count)
+                if 2 <= count <= 16:
+                    self.assertEqual(conformance.payload_parts(model), model['payloadArtifact']['parts'])
+                else:
+                    model['payloadArtifact']['sizeBytes'] = max(1, count)
+                    with self.assertRaises(ValueError):
+                        conformance.payload_parts(model)
+
+    def test_split_files_are_distinct_and_fit_the_declared_archive(self):
+        for change in (dict(fileName='p.zip'), dict(fileName='p.zip.part0'), dict(fileName='../a'),
+                       dict(fileName='a' * 256), dict(sizeBytes=0), dict(sizeBytes=True), dict(sizeBytes=2)):
+            with self.subTest(change=change):
+                model = self.split_model(2)
+                model['payloadArtifact']['parts'][1].update(change)
+                with self.assertRaises(ValueError):
+                    conformance.payload_parts(model)
+
+
+class CatalogEvidenceTests(unittest.TestCase):
+    def test_only_share_matching_enabled_payloads(self):
+        first = dict(deviceIdentifier='a', status='enabled', payloadArtifact={'parts': [1]},
+                     metadataArtifact={'sourceURL': 'url'}, payloadDigest='p', metadataDigest='m', evidenceRevision='r')
+        second = dict(first, deviceIdentifier='b')
+        disabled = dict(status='disabled', deviceIdentifier='c')
+        self.assertEqual(conformance.shared_model([disabled, first, second], 'sample'), first)
+        for key in ('payloadArtifact', 'metadataArtifact', 'payloadDigest', 'metadataDigest', 'evidenceRevision'):
+            other = dict(second, **{key: 'changed'})
+            for models in ([first, other], [other, first]):
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                    conformance.shared_model(models, 'sample')
+        with self.assertRaisesRegex(ValueError, 'no enabled'):
+            conformance.shared_model([disabled], 'sample')
+
+
+class PayloadDigestTests(unittest.TestCase):
+    part = dict(fileName='image.zip', sourceURL='https://example.invalid/image.zip',
+                sizeBytes=3, sha256='sha256:' + hashlib.sha256(b'old').hexdigest())
+
+    def test_digest_cache_handles_the_full_payload_name_limit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for size in range(248, 256):
+                for prefix in ('', 'é'):
+                    name = prefix + 'a' * (size - len(prefix.encode()) - 4) + '.zip'
+                    part = dict(self.part, fileName=name)
+                    with self.subTest(size=size, prefix=prefix):
+                        self.assertIsNone(conformance.digest_summary([part], directory))
+                        with mock.patch.object(conformance, 'urlopen', return_value=io.BytesIO(b'old')) as get:
+                            conformance.verify_parts('desktop', [part], directory)
+                            conformance.verify_parts('desktop', [part], directory)
+                            get.assert_called_once()
+                        self.assertTrue(conformance.digest_summary([part], directory)['ok'])
+                        if size == 248:
+                            self.assertTrue((Path(directory) / (name + '.result')).is_file())
+                        changed = dict(part, sourceURL='https://example.invalid/other')
+                        self.assertIsNone(conformance.digest_summary([changed], directory))
+
+    def test_same_name_only_reuses_matching_payload_evidence(self):
+        for change in (dict(sourceURL='https://example.invalid/new.zip'), dict(sizeBytes=4),
+                       dict(sha256='sha256:' + hashlib.sha256(b'new').hexdigest())):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
+                updated = dict(self.part, **change)
+                with mock.patch.object(conformance, 'urlopen', side_effect=[io.BytesIO(b'old'), io.BytesIO(b'new')]) as get:
+                    conformance.verify_parts('desktop', [self.part], directory)
+                    conformance.verify_parts('desktop', [self.part], directory)
+                    self.assertEqual(get.call_count, 1)
+                    conformance.verify_parts('desktop', [updated], directory)
+                    self.assertEqual(get.call_count, 2)
+                self.assertIsNone(conformance.digest_summary([self.part], directory))
+                self.assertEqual(conformance.digest_summary([updated], directory)['ok'], 'sha256' in change)
+
+    def test_legacy_result_and_failed_measurement_are_rechecked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'image.zip.result'
+            path.write_text(json.dumps({'file': 'image.zip', 'ok': True}))
+            self.assertIsNone(conformance.digest_summary([self.part], directory))
+            with mock.patch.object(conformance, 'urlopen', side_effect=[io.BytesIO(b'bad'), io.BytesIO(b'old')]):
+                for expected in (False, True):
+                    conformance.verify_parts('desktop', [self.part], directory)
+                    self.assertEqual(conformance.digest_summary([self.part], directory)['ok'], expected)
+
+    def test_incomplete_results_cannot_hide_a_measured_mismatch(self):
+        missing = dict(self.part, fileName='missing')
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.object(conformance, 'urlopen', return_value=io.BytesIO(b'bad')):
+                conformance.verify_parts('desktop', [self.part], directory)
+            path = Path(directory) / 'image.zip.result'
+            result = json.loads(path.read_text())
+            result['ok'] = True
+            path.write_text(json.dumps(result))
+            summary = conformance.digest_summary([missing, self.part], directory)
+            self.assertFalse(summary['ok'])
+            self.assertIn('image.zip', summary['detail'])
+            path.write_text('{')
+            self.assertIsNone(conformance.digest_summary([self.part], directory))
 
 
 class UrlopenRetryTests(unittest.TestCase):

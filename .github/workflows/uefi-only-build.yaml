@@ -53,12 +53,12 @@ jobs:
             include/dt-bindings
         name: Checkout linux
 
-      # Keep Stage 1 at v1.0.0b21. Use v1.0.0b21.1 for ESP Stage 2.
+      # Align ESP Stage 2 with Stage 1 at Aura v1.0.0b23.
       - uses: actions/checkout@v5
         with:
           repository: aurora-silicon/aura
           persist-credentials: false
-          ref: 500e51112c01454e4842da76c251c574373563da
+          ref: 11f47bfdc777da4dbbc44524ffe83883099c4c5e
           path: aura-stage2
         name: Checkout Aura ESP Stage 2
 

@@ -8,6 +8,38 @@
 
   @MainActor
   final class InstallerSessionTests: XCTestCase {
+    func testBareSecureConnectionFailureUsesSNTPClockCheckToDecideClockHint() async {
+      let skewedEnvironment = MockInstallerEnvironment()
+      skewedEnvironment.clockStatus = .skewed(skew: -86_400, server: "time.nist.gov")
+      skewedEnvironment.prepareError = InstallerReleaseConfigurationError.catalogUnreachable(
+        URLError.secureConnectionFailed.rawValue)
+      let skewedSession = InstallerSession(environment: skewedEnvironment)
+      await skewedSession.inspect()
+      await skewedSession.continueToPlan()
+      XCTAssertEqual(skewedEnvironment.clockCheckCount, 1)
+      guard case .failed(let skewedFailure) = skewedSession.phase else {
+        return XCTFail("Expected failed phase")
+      }
+      XCTAssertEqual(skewedFailure.headline, PlainLanguage.certificateDateFailureHeadline)
+      XCTAssertEqual(skewedFailure.actionURL, PlainLanguage.dateTimeSettingsURL)
+      XCTAssertNotNil(skewedSession.systemClockWarning)
+
+      let validEnvironment = MockInstallerEnvironment()
+      validEnvironment.clockStatus = .valid
+      validEnvironment.prepareError = InstallerReleaseConfigurationError.catalogUnreachable(
+        URLError.secureConnectionFailed.rawValue)
+      let validSession = InstallerSession(environment: validEnvironment)
+      await validSession.inspect()
+      await validSession.continueToPlan()
+      XCTAssertEqual(validEnvironment.clockCheckCount, 1)
+      guard case .failed(let validFailure) = validSession.phase else {
+        return XCTFail("Expected failed phase")
+      }
+      XCTAssertEqual(validFailure.headline, "The release list couldn’t be downloaded")
+      XCTAssertNil(validFailure.actionURL)
+      XCTAssertNil(validSession.systemClockWarning)
+    }
+
     func testMissingBundledHelperStopsBeforeSubmissionAndDropsTheOldApproval() async throws {
       let environment = MockInstallerEnvironment()
       environment.executeResults = [
@@ -2381,6 +2413,13 @@
     func discardApproval() {
       discardCount += 1
       approved = false
+    }
+
+    var clockStatus: SystemClockStatus = .unavailable
+    private(set) var clockCheckCount = 0
+    func checkSystemClock() async -> SystemClockStatus {
+      clockCheckCount += 1
+      return clockStatus
     }
 
     func refreshHelperStatus() -> HelperDisplay { helper }

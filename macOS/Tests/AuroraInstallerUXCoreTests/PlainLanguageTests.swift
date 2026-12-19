@@ -247,6 +247,83 @@
       XCTAssertEqual(download.headline, "The network connection failed")
     }
 
+    func testSystemClockWarningIsSilentUnlessSNTPConfirmedSkew() {
+      XCTAssertNil(PlainLanguage.systemClockWarning(for: .valid))
+      XCTAssertNil(PlainLanguage.systemClockWarning(for: .unavailable))
+
+      let pastWarning = PlainLanguage.systemClockWarning(
+        for: .skewed(skew: -7_200, server: "time.nist.gov"))
+      XCTAssertNotNil(pastWarning)
+      XCTAssertTrue(pastWarning?.contains("in the past") == true)
+      XCTAssertTrue(pastWarning?.contains("System Settings → General → Date & Time") == true)
+      XCTAssertTrue(pastWarning?.contains("Set time and date automatically") == true)
+      XCTAssertTrue(pastWarning?.contains("sudo sntp -sS time.apple.com") == true)
+
+      let futureWarning = PlainLanguage.systemClockWarning(
+        for: .skewed(skew: 7_200, server: "time.apple.com"))
+      XCTAssertNotNil(futureWarning)
+      XCTAssertTrue(futureWarning?.contains("in the future") == true)
+      XCTAssertTrue(futureWarning?.contains("sudo sntp -sS time.apple.com") == true)
+    }
+
+    func testCertificateDateErrorsShowClockGuidanceAndUnrelatedErrorsStayGeneric() {
+      let skewed = SystemClockStatus.skewed(skew: -86_400, server: "time.nist.gov")
+      let sslExpired = URLError(
+        .secureConnectionFailed,
+        userInfo: [
+          NSUnderlyingErrorKey: NSError(domain: NSOSStatusErrorDomain, code: -9828)
+        ])
+
+      let clockFailures: [FailureDisplay] = [
+        PlainLanguage.failure(for: URLError(.serverCertificateNotYetValid)),
+        PlainLanguage.failure(for: URLError(.serverCertificateHasBadDate)),
+        PlainLanguage.failure(for: sslExpired),
+        PlainLanguage.failure(for: URLError(.secureConnectionFailed), clockStatus: skewed),
+        PlainLanguage.failure(
+          for: InstallerReleaseConfigurationError.catalogCertificateDateInvalid(
+            URLError.secureConnectionFailed.rawValue)),
+        PlainLanguage.failure(
+          for: InstallerReleaseConfigurationError.catalogUnreachable(
+            URLError.serverCertificateNotYetValid.rawValue)),
+        PlainLanguage.failure(
+          for: InstallerReleaseConfigurationError.catalogUnreachable(
+            URLError.serverCertificateHasBadDate.rawValue)),
+        PlainLanguage.failure(
+          for: InstallerReleaseConfigurationError.catalogUnreachable(
+            URLError.secureConnectionFailed.rawValue),
+          clockStatus: skewed),
+      ]
+      for failure in clockFailures {
+        XCTAssertEqual(failure.headline, PlainLanguage.certificateDateFailureHeadline)
+        XCTAssertTrue(failure.remedy?.contains("System Settings → General → Date & Time") == true)
+        XCTAssertTrue(failure.remedy?.contains("sudo sntp -sS time.apple.com") == true)
+        XCTAssertEqual(failure.actionURL, PlainLanguage.dateTimeSettingsURL)
+        XCTAssertEqual(failure.actionTitle, PlainLanguage.openDateAndTime)
+        XCTAssertTrue(PlainLanguage.checkAgainCanHelp(failure))
+      }
+
+      // Unrelated network/timeout/TLS errors on a healthy or unchecked clock show no clock hint.
+      let unrelatedNetwork: [FailureDisplay] = [
+        PlainLanguage.failure(for: URLError(.notConnectedToInternet), clockStatus: .valid),
+        PlainLanguage.failure(for: URLError(.timedOut), clockStatus: .valid),
+        PlainLanguage.failure(for: URLError(.secureConnectionFailed), clockStatus: .valid),
+        PlainLanguage.failure(for: URLError(.secureConnectionFailed), clockStatus: .unavailable),
+        PlainLanguage.failure(
+          for: InstallerReleaseConfigurationError.catalogUnreachable(
+            URLError.secureConnectionFailed.rawValue),
+          clockStatus: .valid),
+        PlainLanguage.failure(
+          for: InstallerReleaseConfigurationError.catalogUnreachable(
+            URLError.notConnectedToInternet.rawValue),
+          clockStatus: .valid),
+      ]
+      for failure in unrelatedNetwork {
+        XCTAssertNotEqual(failure.headline, PlainLanguage.certificateDateFailureHeadline)
+        XCTAssertFalse(failure.remedy?.contains("sntp") == true)
+        XCTAssertNil(failure.actionURL)
+      }
+    }
+
     func testACatalogBelowTheBuildFloorSaysTheInstallerIsNewerThanTheServer() {
       // A first run below the build's floor is not a rollback of anything
       // this Mac accepted; the card and the log say what it is.

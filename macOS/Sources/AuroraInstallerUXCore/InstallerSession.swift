@@ -102,6 +102,42 @@
     public private(set) var edgeCheck: EdgeCatalogCheck?
     private var channelAvailabilityRequest = 0
 
+    /// Latest non-blocking SNTP clock check result; `.unavailable` until checked.
+    public private(set) var clockStatus: SystemClockStatus = .unavailable
+    private var clockCheckRequest = 0
+
+    /// Actionable clock warning only when SNTP confirmed a skewed clock; `nil` otherwise.
+    public var systemClockWarning: String? {
+      PlainLanguage.systemClockWarning(for: clockStatus)
+    }
+
+    /// Queries SNTP asynchronously without holding up host inspection.
+    public func refreshSystemClock() async {
+      clockCheckRequest += 1
+      let request = clockCheckRequest
+      let status = await environment.checkSystemClock()
+      guard request == clockCheckRequest else { return }
+      clockStatus = status
+    }
+
+    /// Translates `error` into a failure card, checking SNTP on demand when an
+    /// ambiguous `.secureConnectionFailed` (`-1200`) could stem from a wrong clock.
+    private func failureDisplay(
+      for error: any Error,
+      retryRecoveryAvailable: Bool = false
+    ) async -> FailureDisplay {
+      if clockStatus == .unavailable,
+        SystemClockCheck.isAmbiguousSecureConnectionFailure(error)
+      {
+        clockStatus = await environment.checkSystemClock()
+      }
+      return PlainLanguage.failure(
+        for: error,
+        retryRecoveryAvailable: retryRecoveryAvailable,
+        clockStatus: clockStatus
+      )
+    }
+
     /// Re-reads every channel's signed catalog. Separate from `inspect()` so
     /// a slow or offline channel never holds up the page. Only the latest
     /// request's answer is kept, so a slow earlier one cannot overwrite it.
@@ -412,10 +448,10 @@
           hasExecutionStarted = false
         }
         if hasExecutionStarted {
-          phase = .failed(PlainLanguage.failure(for: error))
+          phase = .failed(await failureDisplay(for: error))
           await refreshPendingOptions(after: error)
         } else {
-          phase = .unsupported(PlainLanguage.failure(for: error))
+          phase = .unsupported(await failureDisplay(for: error))
         }
       }
     }
@@ -747,7 +783,9 @@
             }
           } else {
             stopPrefetch()
-            phase = .failed(PlainLanguage.failure(for: error))
+            let failure = await failureDisplay(for: error)
+            guard operationID == request.id else { continue }
+            phase = .failed(failure)
           }
         }
         if operationID == request.id { isBusy = false }

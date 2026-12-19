@@ -28,6 +28,7 @@ struct OnePageInstallerView: View {
   @Environment(\.installerFlavour) private var flavour
   /// Set while Developer mode is on (`InstallerWindowChrome`).
   @Environment(\.developerModeTurnOff) private var developerModeTurnOff
+  @Environment(\.systemClockWarning) private var environmentClockWarning
   private let device: MacHeaderDisplay
   /// Which channel this Mac reads. Owned by the scene so the banner always
   /// names the channel the next preparation will actually fetch; `nil` when
@@ -272,6 +273,7 @@ struct OnePageInstallerView: View {
       if session.phase != .inspecting && !showsActionsInline { actions }
     }
     .animation(InstallerMotion.page(reduceMotion: reduceMotion), value: pageKey)
+    .environment(\.systemClockWarning, resolvedClockWarning)
     .modifier(
       HiddenEncryptionOption(
         key: hiddenEncryptionKey,
@@ -447,8 +449,34 @@ struct OnePageInstallerView: View {
 
   /// Inspects the Mac, then re-reads what each channel offers it.
   private func recheck() async {
+    async let clock: Void = session.refreshSystemClock()
     await session.inspect()
     await session.refreshChannelAvailability()
+    await clock
+  }
+
+  /// Avoids duplicating the top clock warning when already showing the
+  /// dedicated certificate-date failure screen, and clears it immediately if
+  /// a recheck confirmed the clock is valid again.
+  private var resolvedClockWarning: String? {
+    if case .failed(let failure) = session.phase,
+      failure.headline == PlainLanguage.certificateDateFailureHeadline
+    {
+      return nil
+    }
+    if case .unsupported(let failure) = session.phase,
+      failure.headline == PlainLanguage.certificateDateFailureHeadline
+    {
+      return nil
+    }
+    switch session.clockStatus {
+    case .valid:
+      return nil
+    case .skewed:
+      return session.systemClockWarning
+    case .unavailable:
+      return environmentClockWarning
+    }
   }
 
   private var header: some View {

@@ -560,6 +560,18 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
     }
   }
 
+  func checkSystemClock() async -> SystemClockStatus {
+    let status = await SystemClockCheck.check()
+    if case .skewed(let skew, let server) = status {
+      let direction = skew < 0 ? "behind" : "ahead of"
+      let seconds = Int(abs(skew).rounded())
+      InstallerLog.error(
+        "System clock appears \(seconds)s \(direction) \(server); "
+          + "TLS verification may fail until Date & Time is corrected.")
+    }
+    return status
+  }
+
   // MARK: Existing installations
 
   /// The installation a Reset or boot loader update acts on: the chosen one,

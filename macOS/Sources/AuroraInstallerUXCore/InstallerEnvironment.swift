@@ -787,6 +787,9 @@
     /// The channel a Reset or boot loader update of this installation reads
     /// (`nil` source: the only one there is); `nil` when unknown here.
     func existingInstallationChannel(sourceIdentifier: String?) -> ReleaseChannel?
+    /// Checks this Mac's clock against live SNTP servers. Fails open
+    /// (`.unavailable`) when offline or blocked.
+    func checkSystemClock() async -> SystemClockStatus
   }
 
   extension InstallerEnvironment {
@@ -899,5 +902,6 @@
       ReleaseChannelReport(availability: await channelAvailability())
     }
     public func existingInstallationChannel(sourceIdentifier: String?) -> ReleaseChannel? { nil }
+    public func checkSystemClock() async -> SystemClockStatus { .unavailable }
   }
 #endif

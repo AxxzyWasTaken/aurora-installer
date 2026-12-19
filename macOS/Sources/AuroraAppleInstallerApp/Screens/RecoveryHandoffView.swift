@@ -159,6 +159,7 @@ struct RecoveryHandoffView: View {
     PowerButtonArt(family: guide, glow: flavour.palette.accent.color)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .aspectRatio(PowerButtonArt.notebook.aspectRatio, contentMode: .fit)
+      .padding(.top, Space.m)
       .background(flavour.palette.surface.color)
       .clipShape(RoundedRectangle(cornerRadius: InstallerTheme.cardRadius, style: .continuous))
       .overlay(
@@ -182,15 +183,21 @@ struct RecoveryHandoffView: View {
         CautionCallout(text: warning)
       }
       ForEach(Array(Copy.steps(pick: pickName).enumerated()), id: \.offset) { index, step in
-        HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+        HStack(alignment: .top, spacing: Space.m) {
           Text("\(index + 1)")
-            .font(InstallerTheme.numeral)
+            .font(.system(size: 12, weight: .bold, design: .rounded))
+            .monospacedDigit()
             .foregroundStyle(flavour.palette.accent.color)
+            .frame(width: 22, height: 22)
+            .background(
+              Circle().fill(flavour.palette.accent.color.opacity(0.16))
+            )
             .accessibilityHidden(true)
           Text(step)
             .font(InstallerTheme.body)
             .foregroundStyle(flavour.palette.secondaryText.color)
             .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 2)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Step \(index + 1): \(step)")

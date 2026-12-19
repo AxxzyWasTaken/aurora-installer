@@ -955,13 +955,13 @@ class Upgrade:
     def get_default_volume(self):
         try:
             return out(self.bless, "--get-boot").strip()
-        except (OSError, subprocess.CalledProcessError, UnicodeError) as e:
+        except (OSError, subprocess.CalledProcessError) as e:
             raise Stop(f"cannot read the default startup volume via {self.bless}: {e}")
 
     def read_recovery_default_volume(self):
         try:
             return self.get_default_volume()
-        except Stop as e:
+        except (Stop, UnicodeError) as e:
             raise Stop(
                 f"Cannot read the default startup volume ({e}). Do not restart. "
                 f"Keep the recovery record in {self.state_path()}, backups in {self.backups}, "

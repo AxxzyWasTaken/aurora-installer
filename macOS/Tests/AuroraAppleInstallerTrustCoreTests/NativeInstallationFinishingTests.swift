@@ -192,6 +192,24 @@
               "trustobject-current": Data("synthetic trust record".utf8),
             ]
             records["iCCl-synthetic"] = self.cameraCalibration
+            if self.machine == "j314s" {
+              func der(_ tag: UInt8, _ body: Data) -> Data {
+                Data([tag, UInt8(body.count)]) + body
+              }
+              func img4(_ kind: String, _ payload: Data) -> Data {
+                let im4p = der(
+                  0x30,
+                  der(0x16, Data("IM4P".utf8)) + der(0x16, Data(kind.utf8))
+                    + der(0x16, Data("1.0".utf8)) + der(0x04, payload))
+                return der(0x30, der(0x16, Data("IMG4".utf8)) + im4p)
+              }
+              let adcl =
+                Data("LCDA".utf8) + Data([0, 0, 3, 0, 4, 0, 0, 0])
+                + Data("synthetic-adcl".utf8)
+              let dcfg = der(0x30, der(0x04, Data("synthetic-dcfg".utf8)))
+              records["ADCL-synthetic"] = img4("ADCL", adcl)
+              records["dCfg-synthetic"] = img4("dCfg", dcfg)
+            }
             return records
           },
           admitESPFilesystem: { _ in },
@@ -208,6 +226,15 @@
             guard machine == "j314s" else { return nil }
             return NativeISPANEInputs.Extracted(
               build: "26B123", board: machine, data: Data("synthetic ispane".utf8))
+          },
+          stubDisplayCalibration: { _, _, machine, _ in
+            guard machine == "j314s" else { return nil }
+            return NativeDisplayCalibrationInputs.Extracted(
+              build: "26B123", machine: machine,
+              files: [
+                "238-od.bin": Data("LCDA".utf8) + Data([0, 0, 3, 0, 4, 0, 0, 0])
+                  + Data("synthetic display od".utf8)
+              ])
           },
           audioTuning: { _, _ in
             // Synthetic tuning: a laptop with speaker calibration, and a
@@ -302,6 +329,10 @@
         XCTAssertTrue(manifest.contains("apple/isp_2224_01XX.dat"))
         XCTAssertEqual(manifest.contains("apple/ispane-j314s.afpp"), machine == "j314s")
         XCTAssertFalse(manifest.contains("apple/ispane-j274.afpp"))
+        XCTAssertEqual(manifest.contains("apple/display/j314s/238-od.bin"), machine == "j314s")
+        XCTAssertEqual(manifest.contains("apple/display/adcl.bin"), machine == "j314s")
+        XCTAssertEqual(manifest.contains("apple/display/dcfg.bin"), machine == "j314s")
+        XCTAssertFalse(manifest.contains("apple/display/j274/"))
         XCTAssertTrue(manifest.contains("asmedia/asm2214a-apple.bin"))
         XCTAssertTrue(manifest.contains("brcm/brcmfmac4355c1-pcie.apple,j314s.bin"))
         XCTAssertTrue(manifest.contains("brcm/brcmbt4388b0-apple,tokara-a.bin"))
@@ -322,6 +353,9 @@
         XCTAssertEqual(
           outputs.fallback.contains("isp/afpp/j314s/ispane.afpp"), machine == "j314s")
         XCTAssertFalse(outputs.fallback.contains("isp/afpp/j274/ispane.afpp"))
+        XCTAssertEqual(
+          outputs.fallback.contains("display/j314s/238-od.bin"), machine == "j314s")
+        XCTAssertFalse(outputs.fallback.contains("display/j274/"))
         XCTAssertTrue(outputs.fallback.contains("audio-tuning/manifest.json"))
         XCTAssertTrue(
           outputs.fallback.contains(
@@ -481,7 +515,10 @@
         if hasRecord { fixture.cameraCalibration = Data("synthetic camera record".utf8) }
         _ = try await fixture.prepareVendor()
         let outputs = try vendorOutputs(fixture)
-        var expected = ["BWC2-synthetic", "HmCA-synthetic", "trustobject-current"]
+        var expected = [
+          "ADCL-synthetic", "BWC2-synthetic", "HmCA-synthetic", "dCfg-synthetic",
+          "trustobject-current",
+        ]
         if hasRecord { expected.append("iCCl-synthetic") }
         XCTAssertEqual(
           outputs.fallback.filter { $0.hasPrefix("com.apple.factorydata/") }.sorted(),

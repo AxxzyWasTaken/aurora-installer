@@ -529,6 +529,44 @@
       }
     }
 
+    func testAnEarlierInstallationOfThisReleaseIsNamedAndLeftForThePersonToRemove() throws {
+      let summary =
+        "This disk still holds an earlier install of this release: disk0s4 (EFI ID, 524.3 MB), "
+        + "disk0s5 (Boot ID, 2.1 GB), disk0s6 (Root ID, 120.0 GB). "
+        + "Remove it first, then install again."
+      let display = PlainLanguage.engineFailure(
+        EngineFailureNotice(
+          reason: .earlierInstallationPresent, exitStatus: 1, diskUnchanged: true,
+          summary: summary),
+        technicalDetail: "detail")
+      XCTAssertEqual(
+        display.headline, "An earlier installation of this release is still on this Mac")
+      XCTAssertEqual(display.plainDetail, summary + " The disk wasn’t changed.")
+      let remedy = try XCTUnwrap(display.remedy)
+      XCTAssertTrue(remedy.contains("Partitions on this Mac"), remedy)
+      XCTAssertTrue(remedy.contains("Check again"), remedy)
+      XCTAssertFalse(display.replanAvailable)
+    }
+
+    func testARetryKeepsTheEarlierInstallationsPartitionsAndRemovalInstructions() throws {
+      let summary =
+        "This disk still holds an earlier install of this release: disk0s6 (Root ID, 120.0 GB). "
+        + "Remove it first, then install again."
+      let error = EngineXPCSubmissionError.engineFailed(
+        EngineFailureNotice(
+          reason: .earlierInstallationPresent, exitStatus: 1, diskUnchanged: false,
+          summary: summary))
+      let display = PlainLanguage.failure(for: error, retryRecoveryAvailable: true)
+      XCTAssertEqual(
+        display.headline, "An earlier installation of this release is still on this Mac")
+      XCTAssertTrue(display.plainDetail.hasPrefix(summary), display.plainDetail)
+      XCTAssertEqual(display.technicalDetail, String(describing: error))
+      let remedy = try XCTUnwrap(display.remedy)
+      XCTAssertTrue(remedy.contains("Partitions on this Mac"), remedy)
+      XCTAssertTrue(remedy.contains(PlainLanguage.retry), remedy)
+      XCTAssertTrue(display.retryRecoveryAvailable)
+    }
+
     func testAResetOnlyErasingFixesOffersEraseLinuxNotCheckAgain() throws {
       let summary =
         "This installation was set up by an earlier Aurora installer, and this one can't reset it."

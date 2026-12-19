@@ -897,6 +897,20 @@
             ? "\(freeMacOSSpace) Then choose Check again. \(purgeableSpaceNote)"
             : "\(freeMacOSSpace) Then choose \(retry) to pick up where it stopped. \(purgeableSpaceNote)"
         )
+      case .earlierInstallationPresent:
+        // Two copies of one release share partition IDs, and the new
+        // installation could start with the other copy's files.
+        return FailureDisplay(
+          headline: "An earlier installation of this release is still on this Mac",
+          plainDetail: notice.summary.isEmpty
+            ? "Partitions from an earlier installation of this release are still on the disk. "
+              + diskState
+            : cause,
+          technicalDetail: technicalDetail,
+          remedy:
+            "Back up anything you need from it, then erase it in Partitions on this Mac and "
+            + "choose \(unchanged ? "Check again" : retry). The installer never removes it for you."
+        )
       case .unclassified:
         return FailureDisplay(
           headline: "The installer stopped with an error",
@@ -976,15 +990,16 @@
       }
 
       if retryRecoveryAvailable {
-        // An interrupted download or a full macOS volume says so; Try again
-        // continues from the last completed step once that is fixed.
+        // Keep the specific cause and remedy when the person needs to
+        // fix something before choosing Try again.
         if case .engineFailed(let notice) = error as? EngineXPCSubmissionError,
           notice.reason == .networkUnavailable || notice.reason == .macOSSpaceRequired
+            || notice.reason == .earlierInstallationPresent
         {
-          let network = engineFailure(notice, technicalDetail: technical)
+          let display = engineFailure(notice, technicalDetail: technical)
           return FailureDisplay(
-            headline: network.headline, plainDetail: network.plainDetail,
-            technicalDetail: network.technicalDetail, remedy: network.remedy,
+            headline: display.headline, plainDetail: display.plainDetail,
+            technicalDetail: display.technicalDetail, remedy: display.remedy,
             retryRecoveryAvailable: true)
         }
         return FailureDisplay(

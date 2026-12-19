@@ -530,9 +530,6 @@ struct AuroraAppleInstallerApp: App {
   /// catalog. `nil` while that catalog is read, or when the bundle has no
   /// release descriptor for the profile.
   @State private var channel: ReleaseChannel?
-  /// Latest non-blocking SNTP clock check; `.unavailable` until checked.
-  @State private var clockStatus: SystemClockStatus = .unavailable
-  @Environment(\.scenePhase) private var scenePhase
 
   var body: some Scene {
     WindowGroup(PlainLanguage.windowTitle) {
@@ -554,15 +551,6 @@ struct AuroraAppleInstallerApp: App {
           }
         }
         .id(generation)
-      }
-      .environment(\.systemClockWarning, PlainLanguage.systemClockWarning(for: clockStatus))
-      .task {
-        guard !isSimulation else { return }
-        clockStatus = await SystemClockCheck.check()
-      }
-      .onChange(of: scenePhase) { _, phase in
-        guard phase == .active, !isSimulation, clockStatus.isSkewed else { return }
-        Task { clockStatus = await SystemClockCheck.check() }
       }
       .task(id: selection.profileID + channelCheck.uuidString) {
         guard !isSimulation else { return }

@@ -102,24 +102,6 @@
     public private(set) var edgeCheck: EdgeCatalogCheck?
     private var channelAvailabilityRequest = 0
 
-    /// Latest advisory SNTP clock check result; `.unavailable` until checked.
-    public private(set) var clockStatus: SystemClockStatus = .unavailable
-    private var clockCheckRequest = 0
-
-    /// Advisory clock warning only when SNTP reported a skewed clock; `nil` otherwise.
-    public var systemClockWarning: String? {
-      PlainLanguage.systemClockWarning(for: clockStatus)
-    }
-
-    /// Queries SNTP asynchronously for the advisory banner without affecting TLS errors.
-    public func refreshSystemClock() async {
-      clockCheckRequest += 1
-      let request = clockCheckRequest
-      let status = await environment.checkSystemClock()
-      guard request == clockCheckRequest else { return }
-      clockStatus = status
-    }
-
     /// Re-reads every channel's signed catalog. Separate from `inspect()` so
     /// a slow or offline channel never holds up the page. Only the latest
     /// request's answer is kept, so a slow earlier one cannot overwrite it.

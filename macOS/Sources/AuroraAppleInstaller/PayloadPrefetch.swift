@@ -79,7 +79,11 @@
       return false
     }
 
-    public static func reason(for error: any Error) -> String {
+    public static func reason(
+      for error: any Error,
+      now: Date = Date(),
+      timeZone: TimeZone = .current
+    ) -> String {
       switch error {
       case PayloadPrefetchError.failed(let message):
         return message
@@ -107,10 +111,11 @@
         return "The offline installer is missing \(name). Download a complete copy."
       case let urlError as URLError:
         if SystemClockCheck.isCertificateDateError(urlError) {
-          return "The download couldn’t verify the server’s security certificate because this "
-            + "Mac’s date and time appear to be wrong. Verify the date and time in System "
-            + "Settings → General → Date & Time and turn on Set time and date automatically, "
-            + "then try again."
+          let formattedDate = SystemClockCheck.formattedLocalDate(now, timeZone: timeZone)
+          return "The download couldn’t verify the server’s security certificate for this "
+            + "Mac’s current date and time (\(formattedDate)). Check System Settings → General "
+            + "→ Date & Time, then try again. If this date and time is correct, do not change "
+            + "it — your network connection may not be secure."
         }
         return "The download was interrupted: \(urlError.localizedDescription)"
       default:

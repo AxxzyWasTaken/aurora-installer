@@ -8,42 +8,6 @@
 
   @MainActor
   final class InstallerSessionTests: XCTestCase {
-    func testSkewedSNTPClockNeverMasksBareSecureConnectionFailure() async {
-      // Even when SNTP reports a skewed clock (which could be forged by an on-path attacker),
-      // a bare -1200 secureConnectionFailed error stays a normal network/catalog failure.
-      let catalogEnvironment = MockInstallerEnvironment()
-      catalogEnvironment.clockStatus = .skewed(skew: -86_400, server: "time.nist.gov")
-      catalogEnvironment.prepareError = InstallerReleaseConfigurationError.catalogUnreachable(
-        URLError.secureConnectionFailed.rawValue)
-      let catalogSession = InstallerSession(environment: catalogEnvironment)
-      await catalogSession.refreshSystemClock()
-      XCTAssertNotNil(catalogSession.systemClockWarning)
-      XCTAssertFalse(
-        catalogSession.systemClockWarning?.localizedCaseInsensitiveContains("sntp") == true)
-      await catalogSession.inspect()
-      await catalogSession.continueToPlan()
-      guard case .failed(let catalogFailure) = catalogSession.phase else {
-        return XCTFail("Expected failed phase")
-      }
-      XCTAssertEqual(catalogFailure.headline, "The release list couldn’t be downloaded")
-      XCTAssertNotEqual(catalogFailure.headline, PlainLanguage.certificateDateFailureHeadline)
-      XCTAssertNil(catalogFailure.actionURL)
-
-      let urlEnvironment = MockInstallerEnvironment()
-      urlEnvironment.clockStatus = .skewed(skew: -86_400, server: "time.nist.gov")
-      urlEnvironment.prepareError = URLError(.secureConnectionFailed)
-      let urlSession = InstallerSession(environment: urlEnvironment)
-      await urlSession.refreshSystemClock()
-      await urlSession.inspect()
-      await urlSession.continueToPlan()
-      guard case .failed(let urlFailure) = urlSession.phase else {
-        return XCTFail("Expected failed phase")
-      }
-      XCTAssertEqual(urlFailure.headline, "The network connection failed")
-      XCTAssertNotEqual(urlFailure.headline, PlainLanguage.certificateDateFailureHeadline)
-      XCTAssertNil(urlFailure.actionURL)
-    }
-
     func testMissingBundledHelperStopsBeforeSubmissionAndDropsTheOldApproval() async throws {
       let environment = MockInstallerEnvironment()
       environment.executeResults = [
@@ -2417,13 +2381,6 @@
     func discardApproval() {
       discardCount += 1
       approved = false
-    }
-
-    var clockStatus: SystemClockStatus = .unavailable
-    private(set) var clockCheckCount = 0
-    func checkSystemClock() async -> SystemClockStatus {
-      clockCheckCount += 1
-      return clockStatus
     }
 
     func refreshHelperStatus() -> HelperDisplay { helper }

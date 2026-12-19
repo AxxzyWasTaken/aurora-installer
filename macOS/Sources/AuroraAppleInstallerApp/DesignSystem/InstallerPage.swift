@@ -52,7 +52,6 @@ struct InstallerPage<Content: View, Note: View, Actions: View>: View {
   var onLayoutFrame: ((String, CGRect) -> Void)? = nil
 
   @Environment(\.installerFlavour) private var flavour
-  @Environment(\.systemClockWarning) private var systemClockWarning
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -63,10 +62,6 @@ struct InstallerPage<Content: View, Note: View, Actions: View>: View {
       .padding(.top, Self.mastheadTop)
       if let step {
         StepBar(step: step).padding(.top, Space.l)
-      }
-      if let clockWarning = systemClockWarning {
-        SystemClockWarningBanner(text: clockWarning)
-          .padding(.top, Space.m)
       }
       if let title {
         Text(title)
@@ -156,18 +151,6 @@ struct InstallerPage<Content: View, Note: View, Actions: View>: View {
 /// whole page, so it matches any space a caller names on the page itself.
 enum InstallerPageLayoutSpace {
   static let name = "installer-page"
-}
-
-private struct SystemClockWarningKey: EnvironmentKey {
-  static var defaultValue: String? { nil }
-}
-
-extension EnvironmentValues {
-  /// Actionable clock warning set only when SNTP confirmed a skewed clock.
-  var systemClockWarning: String? {
-    get { self[SystemClockWarningKey.self] }
-    set { self[SystemClockWarningKey.self] = newValue }
-  }
 }
 
 extension View {

@@ -247,51 +247,58 @@
       XCTAssertEqual(download.headline, "The network connection failed")
     }
 
-    func testSystemClockWarningIsSilentUnlessSNTPReportedSkewAndNeverSuggestsSNTP() {
-      XCTAssertNil(PlainLanguage.systemClockWarning(for: .valid))
-      XCTAssertNil(PlainLanguage.systemClockWarning(for: .unavailable))
+    func testCertificateDateAndSignedCatalogTimeErrorsShowDateAndSecurityGuidance() {
+      let sampleNow = Date(timeIntervalSince1970: 1_797_662_400)
+      let utc = TimeZone(secondsFromGMT: 0)!
+      let formattedDate = SystemClockCheck.formattedLocalDate(sampleNow, timeZone: utc)
 
-      let pastWarning = PlainLanguage.systemClockWarning(
-        for: .skewed(skew: -7_200, server: "time.nist.gov"))
-      XCTAssertNotNil(pastWarning)
-      XCTAssertTrue(pastWarning?.contains("in the past") == true)
-      XCTAssertTrue(pastWarning?.contains("System Settings → General → Date & Time") == true)
-      XCTAssertTrue(pastWarning?.contains("Set time and date automatically") == true)
-      XCTAssertFalse(pastWarning?.localizedCaseInsensitiveContains("sntp") == true)
-
-      let futureWarning = PlainLanguage.systemClockWarning(
-        for: .skewed(skew: 7_200, server: "time.apple.com"))
-      XCTAssertNotNil(futureWarning)
-      XCTAssertTrue(futureWarning?.contains("in the future") == true)
-      XCTAssertTrue(futureWarning?.contains("System Settings → General → Date & Time") == true)
-      XCTAssertFalse(futureWarning?.localizedCaseInsensitiveContains("sntp") == true)
-    }
-
-    func testCertificateDateErrorsShowClockGuidanceAndBareSecureFailureStaysGeneric() {
+      let untrustedPeerCertExpired = URLError(
+        .serverCertificateUntrusted,
+        userInfo: [
+          "_kCFStreamErrorDomainKey": NSNumber(value: 3),
+          "_kCFStreamErrorCodeKey": NSNumber(value: -9814),
+        ])
+      let untrustedNotYetValid = URLError(
+        .serverCertificateUntrusted,
+        userInfo: [
+          NSUnderlyingErrorKey: NSError(domain: NSOSStatusErrorDomain, code: -67819)
+        ])
       let sslExpired = URLError(
         .secureConnectionFailed,
         userInfo: [
           NSUnderlyingErrorKey: NSError(domain: NSOSStatusErrorDomain, code: -9828)
         ])
 
-      let clockFailures: [FailureDisplay] = [
-        PlainLanguage.failure(for: URLError(.serverCertificateNotYetValid)),
-        PlainLanguage.failure(for: URLError(.serverCertificateHasBadDate)),
-        PlainLanguage.failure(for: sslExpired),
+      let tlsFailures: [FailureDisplay] = [
+        PlainLanguage.failure(
+          for: URLError(.serverCertificateNotYetValid), now: sampleNow, timeZone: utc),
+        PlainLanguage.failure(
+          for: URLError(.serverCertificateHasBadDate), now: sampleNow, timeZone: utc),
+        PlainLanguage.failure(for: untrustedPeerCertExpired, now: sampleNow, timeZone: utc),
+        PlainLanguage.failure(for: untrustedNotYetValid, now: sampleNow, timeZone: utc),
+        PlainLanguage.failure(for: sslExpired, now: sampleNow, timeZone: utc),
         PlainLanguage.failure(
           for: InstallerReleaseConfigurationError.catalogCertificateDateInvalid(
-            URLError.secureConnectionFailed.rawValue)),
+            URLError.serverCertificateUntrusted.rawValue),
+          now: sampleNow, timeZone: utc),
         PlainLanguage.failure(
           for: InstallerReleaseConfigurationError.catalogUnreachable(
-            URLError.serverCertificateNotYetValid.rawValue)),
+            URLError.serverCertificateNotYetValid.rawValue),
+          now: sampleNow, timeZone: utc),
         PlainLanguage.failure(
           for: InstallerReleaseConfigurationError.catalogUnreachable(
-            URLError.serverCertificateHasBadDate.rawValue)),
+            URLError.serverCertificateHasBadDate.rawValue),
+          now: sampleNow, timeZone: utc),
       ]
-      for failure in clockFailures {
+      for failure in tlsFailures {
         XCTAssertEqual(failure.headline, PlainLanguage.certificateDateFailureHeadline)
+        XCTAssertTrue(failure.plainDetail.contains("couldn’t verify"))
+        XCTAssertTrue(failure.plainDetail.contains(formattedDate))
         XCTAssertTrue(failure.remedy?.contains("System Settings → General → Date & Time") == true)
-        XCTAssertTrue(failure.remedy?.contains("Set time and date automatically") == true)
+        XCTAssertTrue(
+          failure.remedy?.contains(
+            "If this date and time is correct, do not change it — your network connection may not be secure."
+          ) == true)
         XCTAssertFalse(failure.plainDetail.localizedCaseInsensitiveContains("sntp"))
         XCTAssertFalse(failure.remedy?.localizedCaseInsensitiveContains("sntp") == true)
         XCTAssertEqual(failure.actionURL, PlainLanguage.dateTimeSettingsURL)
@@ -299,20 +306,41 @@
         XCTAssertTrue(PlainLanguage.checkAgainCanHelp(failure))
       }
 
-      // Unrelated network/timeout errors and bare -1200 failures never show a clock hint.
+      // Cryptographically signed catalog time failures also show clock + security guidance.
+      for catalogError: SupportCatalogError in [.notYetValid, .expired] {
+        let failure = PlainLanguage.failure(for: catalogError, now: sampleNow, timeZone: utc)
+        XCTAssertEqual(failure.headline, PlainLanguage.catalogDateFailureHeadline)
+        XCTAssertTrue(failure.plainDetail.contains("couldn’t be verified"))
+        XCTAssertTrue(failure.plainDetail.contains(formattedDate))
+        XCTAssertTrue(failure.remedy?.contains("System Settings → General → Date & Time") == true)
+        XCTAssertTrue(
+          failure.remedy?.contains(
+            "If this date and time is correct, do not change it — your network connection may not be secure."
+          ) == true)
+        XCTAssertEqual(failure.technicalDetail, String(describing: catalogError))
+        XCTAssertEqual(failure.actionURL, PlainLanguage.dateTimeSettingsURL)
+        XCTAssertEqual(failure.actionTitle, PlainLanguage.openDateAndTime)
+      }
+
+      // Unrelated network/timeout errors and bare -1200/-1202 never show a clock hint.
       let unrelatedNetwork: [FailureDisplay] = [
         PlainLanguage.failure(for: URLError(.notConnectedToInternet)),
         PlainLanguage.failure(for: URLError(.timedOut)),
         PlainLanguage.failure(for: URLError(.secureConnectionFailed)),
+        PlainLanguage.failure(for: URLError(.serverCertificateUntrusted)),
         PlainLanguage.failure(
           for: InstallerReleaseConfigurationError.catalogUnreachable(
             URLError.secureConnectionFailed.rawValue)),
+        PlainLanguage.failure(
+          for: InstallerReleaseConfigurationError.catalogUnreachable(
+            URLError.serverCertificateUntrusted.rawValue)),
         PlainLanguage.failure(
           for: InstallerReleaseConfigurationError.catalogUnreachable(
             URLError.notConnectedToInternet.rawValue)),
       ]
       for failure in unrelatedNetwork {
         XCTAssertNotEqual(failure.headline, PlainLanguage.certificateDateFailureHeadline)
+        XCTAssertNotEqual(failure.headline, PlainLanguage.catalogDateFailureHeadline)
         XCTAssertFalse(failure.remedy?.contains("Date & Time") == true)
         XCTAssertFalse(failure.remedy?.localizedCaseInsensitiveContains("sntp") == true)
         XCTAssertNil(failure.actionURL)
@@ -1124,7 +1152,7 @@
     }
 
     func testFailuresWithoutAnActionCarryNoLink() {
-      let failure = PlainLanguage.failure(for: SupportCatalogError.expired)
+      let failure = PlainLanguage.failure(for: SupportCatalogError.invalidSignature)
 
       XCTAssertNil(failure.actionURL)
       XCTAssertNil(failure.actionTitle)

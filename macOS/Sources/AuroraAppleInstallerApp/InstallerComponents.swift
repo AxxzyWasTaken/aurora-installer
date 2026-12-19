@@ -316,42 +316,6 @@ struct CautionCallout: View {
   }
 }
 
-/// Shown only when SNTP confirmed this Mac's clock is significantly skewed.
-///
-/// Mirrors `CautionCallout` visually and offers a direct button to open Date & Time
-/// in System Settings.
-struct SystemClockWarningBanner: View {
-  let text: String
-  var onOpenDateAndTime: () -> Void = {
-    NSWorkspace.shared.open(PlainLanguage.dateTimeSettingsURL)
-  }
-
-  var body: some View {
-    HStack(alignment: .center, spacing: Space.m) {
-      HStack(alignment: .firstTextBaseline, spacing: Space.s) {
-        Image(systemName: "clock.badge.exclamationmark")
-          .foregroundStyle(InstallerTheme.caution)
-          .accessibilityHidden(true)
-        Text(text)
-          .font(InstallerTheme.detail)
-          .foregroundStyle(InstallerTheme.text)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-      Spacer(minLength: 0)
-      Button(PlainLanguage.openDateAndTime, action: onOpenDateAndTime)
-        .auroraSecondaryButton(size: .regular)
-        .fixedSize()
-    }
-    .padding(.horizontal, Space.m)
-    .padding(.vertical, Space.s)
-    .background(
-      RoundedRectangle(cornerRadius: InstallerTheme.controlRadius)
-        .fill(InstallerTheme.caution.opacity(0.10))
-    )
-    .accessibilityElement(children: .contain)
-  }
-}
-
 /// Raw error text, kept verbatim so nothing is lost behind plain language.
 struct TechnicalDetailText: View {
   let text: String

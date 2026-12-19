@@ -955,7 +955,7 @@ class Upgrade:
     def get_default_volume(self):
         try:
             return out(self.bless, "--get-boot").strip()
-        except (OSError, subprocess.CalledProcessError, UnicodeError) as e:
+        except (OSError, subprocess.CalledProcessError) as e:
             raise Stop(f"cannot read the default startup volume via {self.bless}: {e}")
 
     def require_default(self, expected, *, staged=False):
@@ -1009,10 +1009,7 @@ class Upgrade:
                 if len(groups) == 1 and groups[0] in allowed and aliases[name.casefold()] == set(groups)}
 
     def set_default_volume(self, name):
-        try:
-            r = self.run_helper([self.bless, "--set-boot", name, "-y"])
-        except OSError as e:
-            raise Stop(f'cannot confirm whether default startup volume was set to "{name}" ({e})') from e
+        r = self.run_helper([self.bless, "--set-boot", name, "-y"])
         if r.returncode != 0:
             raise Stop(f'cannot confirm whether default startup volume was set to "{name}"')
         actual = self.get_default_volume()
@@ -1603,7 +1600,7 @@ class Upgrade:
             if current != original:
                 try:
                     self.set_default_volume(original)
-                except Stop as restore_err:
+                except (Stop, OSError, UnicodeError) as restore_err:
                     raise Stop(
                         f'The old firmware is back, but the installer cannot confirm that default '
                         f'startup volume "{original}" is selected ({restore_err}). Do not restart. '

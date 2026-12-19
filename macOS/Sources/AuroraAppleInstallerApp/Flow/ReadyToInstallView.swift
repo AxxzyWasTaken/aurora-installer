@@ -35,41 +35,30 @@ struct ReadyToInstallView<Acknowledgement: View>: View {
   @ScaledMetric(relativeTo: .body) private var fieldColumnWidth: CGFloat = 156
 
   var body: some View {
-    VStack(alignment: .leading, spacing: Space.s) {
+    VStack(alignment: .leading, spacing: Space.m) {
       summaryTable
+      if flavour.showsVisibleEncryptionOption, let encryption {
+        InstallerCard(padding: 0) {
+          OptionToggleRow(
+            title: "Encrypt \(target.shortTitle)",
+            isOn: encryption
+          )
+          .disabled(!encryptionEnabled)
+          .padding(.horizontal, Space.l)
+          .padding(.vertical, Space.m)
+        }
+      }
       approvalNotice
       acknowledgement()
     }
     .frame(maxWidth: .infinity, alignment: .leading)
   }
 
-  /// Compact Omarchy-style Field / Value review table.
+  /// Compact key/value review card with inset hairline dividers matching
+  /// Partitions and Installing (no spreadsheet-style column header).
   private var summaryTable: some View {
     InstallerCard(padding: 0) {
       VStack(alignment: .leading, spacing: 0) {
-        // Table column header (Field | Value), matching upstream Omarchy.
-        HStack(spacing: Space.m) {
-          Text(strings.summaryField.uppercased())
-            .frame(width: fieldColumnWidth, alignment: .leading)
-          Text(strings.summaryValue.uppercased())
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .font(
-          flavour.stepBarStyle == .numberedMono
-            ? .system(.caption2, design: .monospaced).weight(.semibold)
-            : .caption2.weight(.semibold)
-        )
-        .tracking(0.6)
-        .foregroundStyle(flavour.palette.secondaryText.color)
-        .padding(.horizontal, Space.l)
-        .padding(.vertical, Space.xs + 2)
-        .background(
-          flavour.palette.raised.color.opacity(reduceTransparency ? 1 : 0.45)
-        )
-        .accessibilityHidden(true)
-
-        Divider()
-
         tableRow(
           field: "System",
           change: flavour.allowsDistributionPicker ? onChangeSystem : nil
@@ -83,7 +72,7 @@ struct ReadyToInstallView<Acknowledgement: View>: View {
           }
         }
 
-        Divider()
+        Divider().padding(.leading, Space.l)
 
         tableRow(field: "Space", change: onChangeSpace) {
           Text("\(PlainLanguage.bytes(allocationBytes)) for \(target.shortTitle)")
@@ -92,7 +81,7 @@ struct ReadyToInstallView<Acknowledgement: View>: View {
             .lineLimit(1)
         }
 
-        Divider()
+        Divider().padding(.leading, Space.l)
 
         tableRow(field: "macOS keeps", change: nil) {
           Text(PlainLanguage.bytes(plan.macOSBytes(for: allocationBytes)))
@@ -101,7 +90,7 @@ struct ReadyToInstallView<Acknowledgement: View>: View {
             .lineLimit(1)
         }
 
-        Divider()
+        Divider().padding(.leading, Space.l)
 
         tableRow(field: "Startup", change: nil) {
           Text("One restart to finish · macOS stays in Startup Options")
@@ -111,19 +100,8 @@ struct ReadyToInstallView<Acknowledgement: View>: View {
         }
 
         if Self.showsStartupSecurity(developerMode: developerMode) {
-          Divider()
+          Divider().padding(.leading, Space.l)
           startupSecurityRow
-        }
-
-        if flavour.showsVisibleEncryptionOption, let encryption {
-          Divider()
-          OptionToggleRow(
-            title: "Encrypt \(target.shortTitle)",
-            isOn: encryption
-          )
-          .disabled(!encryptionEnabled)
-          .padding(.horizontal, Space.l)
-          .padding(.vertical, Space.s + 2)
         }
       }
     }

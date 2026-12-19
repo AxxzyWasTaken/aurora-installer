@@ -9,9 +9,10 @@ let localPayloadTestSettings: [SwiftSetting] =
   ProcessInfo.processInfo.environment["AURORA_LOCAL_PAYLOAD_TEST_BUILD"] == "1"
   ? [.define("AURORA_LOCAL_PAYLOAD_TEST_BUILD", .when(configuration: .debug))] : []
 
-/// The Omarchy flavour offers Omarchy, so it builds with Omarchy enabled.
+/// Omarchy is enabled by default; pass `AURORA_ENABLE_OMARCHY=0` (with a
+/// non-Omarchy flavour) to opt out explicitly.
 let omarchySettings: [SwiftSetting] =
-  ProcessInfo.processInfo.environment["AURORA_ENABLE_OMARCHY"] == "1"
+  ProcessInfo.processInfo.environment["AURORA_ENABLE_OMARCHY"] != "0"
     || ProcessInfo.processInfo.environment["AURORA_FLAVOUR"] == "omarchy"
   ? [.define("AURORA_ENABLE_OMARCHY")] : []
 

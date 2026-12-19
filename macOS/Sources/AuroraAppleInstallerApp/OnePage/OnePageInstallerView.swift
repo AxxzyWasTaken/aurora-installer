@@ -259,7 +259,13 @@ struct OnePageInstallerView: View {
         .id(pageKey)
         .transition(InstallerMotion.pageTransition(reduceMotion: reduceMotion))
     } note: {
-      if isReview, case .planReview(let plan, _) = session.phase {
+      if case .planReview = session.phase, session.isBusy {
+        HStack(spacing: Space.xs) {
+          NativeSpinner().controlSize(.small)
+          Text("Checking available space…")
+        }
+        .foregroundStyle(flavour.palette.secondaryText.color)
+      } else if isReview, case .planReview(let plan, _) = session.phase {
         if flavour.id == .omarchy {
           Text(plan.releaseDescription)
         } else {
@@ -424,7 +430,7 @@ struct OnePageInstallerView: View {
 
   static func contentAlignment(for phase: InstallerSessionPhase) -> Alignment {
     switch phase {
-    case .inspecting, .welcome, .preparingPlan, .planPrepared, .unsupported,
+    case .inspecting, .welcome, .preparingPlan, .planPrepared, .installing, .unsupported,
       .existingInstallRefused, .done, .failed:
       .center
     default: .top
@@ -445,7 +451,7 @@ struct OnePageInstallerView: View {
 
   static func showsActionsInline(for phase: InstallerSessionPhase) -> Bool {
     switch phase {
-    case .welcome, .preparingPlan, .unsupported, .existingInstallRefused, .done, .failed: true
+    case .welcome, .unsupported, .existingInstallRefused, .done, .failed: true
     default: false
     }
   }
@@ -513,7 +519,6 @@ struct OnePageInstallerView: View {
 
     case .preparingPlan(let update):
       DownloadPanel(update: update)
-      inlineActions.padding(.top, Space.s)
 
     case .planPrepared(_, let update):
       DownloadPanel(update: update)
@@ -525,7 +530,7 @@ struct OnePageInstallerView: View {
         readyToInstall(plan, acknowledged: acknowledged)
       } else {
         SpaceSplitCard(
-          plan: plan, targetName: targetName, isBusy: session.isBusy,
+          plan: plan, targetName: targetName,
           pendingAllocationBytes: session.draftAllocationBytes,
           onSizeChosen: { bytes in
             session.setAcknowledged(false)
@@ -559,7 +564,7 @@ struct OnePageInstallerView: View {
       }
 
     case .awaitingInstall(let plan, let helper, _):
-      DiskSplitPanel(plan: plan, editable: false, isBusy: false, onSizeChosen: { _ in })
+      DiskSplitPanel(plan: plan, editable: false, onSizeChosen: { _ in })
       PrefetchStrip(
         state: session.prefetchState,
         onRetry: session.canRetryPrefetch ? { session.retryPrefetch() } : nil
@@ -831,8 +836,8 @@ struct OnePageInstallerView: View {
   private func legacyReview(_ plan: PlanDisplay, acknowledged: Bool) -> some View {
     DiskSplitPanel(
       plan: plan,
+      targetName: targetName,
       editable: plan.isResizable,
-      isBusy: session.isBusy,
       pendingAllocationBytes: session.draftAllocationBytes,
       onSizeChosen: { bytes in
         session.setAcknowledged(false)
@@ -1218,8 +1223,8 @@ struct DownloadPanel: View {
 /// size re-plans; the chosen size stays on screen until the new plan lands.
 struct DiskSplitPanel: View {
   let plan: PlanDisplay
+  var targetName = "Aurora"
   let editable: Bool
-  let isBusy: Bool
   var pendingAllocationBytes: UInt64? = nil
   let onSizeChosen: (UInt64) -> Void
   var onEditingChange: (Bool) -> Void = { _ in }
@@ -1234,7 +1239,7 @@ struct DiskSplitPanel: View {
   var body: some View {
     VStack(alignment: .leading, spacing: Space.l) {
       if !plan.updatesBootLoader && !plan.preservesStage1 {
-        Text("Choose space for Aurora")
+        Text("Choose space for \(targetName)")
           .font(InstallerTheme.title)
       }
       if plan.updatesBootLoader {
@@ -1261,27 +1266,27 @@ struct DiskSplitPanel: View {
             .accessibilityIdentifier("plan-fixed-extent")
         }
       }
-      HStack(alignment: .top) {
-        capacity("macOS", bytes: plan.macOSBytes(for: displayedAuroraBytes), highlighted: false)
-        Spacer()
-        capacity("Aurora", bytes: displayedAuroraBytes, highlighted: true)
+      InstallerCard {
+        VStack(alignment: .leading, spacing: Space.l) {
+          HStack(alignment: .top) {
+            capacity(
+              "macOS keeps", bytes: plan.macOSBytes(for: displayedAuroraBytes), highlighted: false)
+            Spacer()
+            capacity("\(targetName) gets", bytes: displayedAuroraBytes, highlighted: true)
+          }
+          DiskBar(
+            macOSBytes: plan.macOSBytes(for: displayedAuroraBytes),
+            auroraBytes: displayedAuroraBytes,
+            unallocatedBytes: plan.unallocatedBytes(for: displayedAuroraBytes),
+            otherAllocatedBytes: plan.otherAllocatedBytes(for: displayedAuroraBytes),
+            macOSSpaceCaution: plan.macOSSpaceCaution(for: displayedAuroraBytes),
+            onAdjustAuroraFraction: editable ? { adjust($0) } : nil,
+            onCommitAuroraFraction: editable ? { commit($0) } : nil,
+            isFrozen: sizeInput.isEditing
+          )
+          .transaction { $0.animation = nil }
+        }
       }
-      DiskBar(
-        macOSBytes: plan.macOSBytes(for: displayedAuroraBytes),
-        auroraBytes: displayedAuroraBytes,
-        unallocatedBytes: plan.unallocatedBytes(for: displayedAuroraBytes),
-        otherAllocatedBytes: plan.otherAllocatedBytes(for: displayedAuroraBytes),
-        macOSSpaceCaution: plan.macOSSpaceCaution(for: displayedAuroraBytes),
-        onAdjustAuroraFraction: editable ? { adjust($0) } : nil,
-        onCommitAuroraFraction: editable ? { commit($0) } : nil,
-        isFrozen: sizeInput.isEditing
-      )
-      .transaction { $0.animation = nil }
-      // Always laid out so the controls below never move while sizes are checked.
-      Text("Checking available space…")
-        .font(InstallerTheme.detail).foregroundStyle(.secondary)
-        .opacity(isBusy ? 1 : 0)
-        .accessibilityHidden(!isBusy)
       ForEach(plan.spaceCautions(for: displayedAuroraBytes), id: \.self) { caution in
         CautionCallout(text: caution)
       }
@@ -1305,8 +1310,8 @@ struct DiskSplitPanel: View {
   }
 
   private func capacity(_ title: String, bytes: UInt64, highlighted: Bool) -> some View {
-    VStack(alignment: highlighted ? .trailing : .leading, spacing: Space.xs) {
-      Text(title).font(InstallerTheme.detail).foregroundStyle(.secondary)
+    VStack(alignment: highlighted ? .trailing : .leading, spacing: Space.xxs) {
+      SectionLabel(text: title)
       HStack(alignment: .center, spacing: Space.s) {
         if highlighted && editable {
           Button(action: beginSizeEdit) {
@@ -1314,10 +1319,11 @@ struct DiskSplitPanel: View {
               .frame(width: 28, height: 28)
           }
           .buttonStyle(.plain).foregroundStyle(.secondary)
-          .accessibilityLabel("Change Aurora size")
-          .help("Change Aurora size")
+          .accessibilityLabel("Change \(targetName) size")
+          .help("Change \(targetName) size")
         }
-        Text(PlainLanguage.bytes(bytes)).font(InstallerTheme.display)
+        Text(PlainLanguage.bytes(bytes))
+          .font(.system(.largeTitle, design: .rounded).weight(.bold))
           .monospacedDigit().foregroundStyle(
             highlighted ? InstallerTheme.accent : InstallerTheme.text)
       }
@@ -1447,9 +1453,8 @@ struct InstallPanel: View {
           .foregroundStyle(flavour.palette.secondaryText.color)
           .multilineTextAlignment(.center)
       }
-      .padding(.top, Space.m)
 
-      VStack(alignment: .leading, spacing: Space.m) {
+      VStack(alignment: .leading, spacing: Space.xl) {
         VStack(alignment: .leading, spacing: Space.s) {
           bar
           HStack {
@@ -1466,6 +1471,7 @@ struct InstallPanel: View {
           .font(InstallerTheme.caption)
           .foregroundStyle(flavour.palette.secondaryText.color)
         }
+        .padding(.horizontal, Space.l)
 
         InstallerCard(padding: 0) {
           VStack(spacing: 0) {
@@ -1523,7 +1529,7 @@ struct InstallPanel: View {
               ? "No activity yet." : progress.feed.map(\.text).joined(separator: "\n"))
         }
       }
-      .frame(maxWidth: 540)
+      .frame(maxWidth: 480)
     }
     .frame(maxWidth: .infinity)
     .padding(.vertical, Space.xs)

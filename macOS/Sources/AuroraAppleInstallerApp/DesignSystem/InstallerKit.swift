@@ -85,20 +85,20 @@ struct PresetChip: View {
           selected ? flavour.palette.accent.color : flavour.palette.secondaryText.color
         )
         .background(
-          Capsule().fill(
+          Capsule(style: .continuous).fill(
             selected
               ? flavour.palette.accent.color.opacity(0.14)
               : (hovered && isEnabled ? flavour.palette.raised.color : .clear))
         )
         .overlay(
-          Capsule().strokeBorder(
+          Capsule(style: .continuous).strokeBorder(
             selected ? flavour.palette.accent.color : flavour.palette.strongBorder.color,
             lineWidth: selected || contrast == .increased ? 1.5 : 1)
         )
-        .contentShape(Capsule())
+        .contentShape(Capsule(style: .continuous))
     }
     .buttonStyle(.plain)
-    .contentShape(.focusEffect, Capsule())
+    .contentShape(.focusEffect, Capsule(style: .continuous))
     .onHover { hovered = $0 }
     .animation(reduceMotion ? nil : .easeOut(duration: InstallerMotion.fast), value: hovered)
     .accessibilityAddTraits(selected ? .isSelected : [])

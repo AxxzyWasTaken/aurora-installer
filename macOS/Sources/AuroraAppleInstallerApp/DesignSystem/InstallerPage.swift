@@ -92,7 +92,9 @@ struct InstallerPage<Content: View, Note: View, Actions: View>: View {
       ViewThatFits(in: .vertical) {
         content()
           .padding(.vertical, Space.l)
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+          .frame(
+            maxWidth: .infinity, maxHeight: .infinity,
+            alignment: centersContent ? .center : .topLeading)
         scrolling
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

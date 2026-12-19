@@ -178,14 +178,13 @@
           phaseTitle: "Writing boot files…", stepIndex: 0, stepFractions: [0],
           stepLabels: ["Write"], feed: [], degraded: false, startedAt: Date()))
       for phase: InstallerSessionPhase in [
-        .inspecting, .unsupported(failure), .failed(failure), .done(done),
+        .inspecting, installing, .unsupported(failure), .failed(failure), .done(done),
       ] {
         XCTAssertEqual(OnePageInstallerView.contentAlignment(for: phase), .center, "\(phase)")
       }
       for phase: InstallerSessionPhase in [.unsupported(failure), .failed(failure), .done(done)] {
         XCTAssertTrue(OnePageInstallerView.showsActionsInline(for: phase), "\(phase)")
       }
-      XCTAssertEqual(OnePageInstallerView.contentAlignment(for: installing), .top)
       XCTAssertFalse(OnePageInstallerView.showsActionsInline(for: installing))
       XCTAssertFalse(OnePageInstallerView.showsActionsInline(for: .inspecting))
     }

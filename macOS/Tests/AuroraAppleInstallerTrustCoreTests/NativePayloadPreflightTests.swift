@@ -63,7 +63,7 @@
       document["os_list"] = templates
       let archive = try await IPSWArchive.open(
         PayloadFixtureSource(bytes: try XCTUnwrap(fixture.archives[vector.archive])))
-      let optedIn = ProcessInfo.processInfo.environment["AURORA_ENABLE_OMARCHY"] == "1"
+      let optedIn = ProcessInfo.processInfo.environment["AURORA_ENABLE_OMARCHY"] != "0"
       do {
         try await NativePayloadPreflight.validate(
           metadata: JSONSerialization.data(withJSONObject: document), payloadName: "payload.zip",

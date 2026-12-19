@@ -1,3 +1,4 @@
+import AuroraDesignTokens
 import AuroraInstallerUXCore
 import SwiftUI
 
@@ -12,26 +13,32 @@ struct DeveloperModeBadge: View {
   private var tint: Color { flavour.palette.developer.color }
 
   var body: some View {
-    HStack(spacing: Space.xs + 2) {
-      Image(systemName: "hammer.fill").imageScale(.small)
+    let pillSize = CGFloat(AuroraDesign.Typography.pill.size)
+    return HStack(spacing: Space.xs + 2) {
+      Image(systemName: "hammer.fill")
+        .font(.system(size: pillSize - 1, weight: .semibold))
         .foregroundStyle(tint).accessibilityHidden(true)
-      Text(PlainLanguage.developerModeBadge).font(Font.caption.weight(.medium))
+      Text(PlainLanguage.developerModeBadge)
+        .font(.system(size: pillSize, weight: .medium))
       Text("·")
-        .font(Font.caption.weight(.medium))
+        .font(.system(size: pillSize, weight: .medium))
         .foregroundStyle(flavour.palette.secondaryText.color)
         .accessibilityHidden(true)
       Button(PlainLanguage.developerModeLeave, action: onTurnOff)
-        .buttonStyle(.borderless).controlSize(.small).font(Font.caption.weight(.semibold))
-        .contentShape(.focusEffect, Capsule())
+        .buttonStyle(.borderless).controlSize(.small)
+        .font(.system(size: pillSize, weight: .semibold))
+        .contentShape(.focusEffect, Capsule(style: .continuous))
         .accessibilityLabel(
           PlainLanguage.developerModeLeave + " " + PlainLanguage.developerModeBadge)
     }
     // Primary-colour text: orange text fails contrast in the light appearance.
     .foregroundStyle(flavour.palette.text.color)
-    .padding(.horizontal, Space.s + 2).padding(.vertical, 3)
-    .background(Capsule().fill(tint.opacity(contrast == .increased ? 0.22 : 0.14)))
+    .padding(.horizontal, 11).padding(.vertical, 4)
+    .background(
+      Capsule(style: .continuous).fill(tint.opacity(contrast == .increased ? 0.22 : 0.14))
+    )
     .overlay(
-      Capsule().strokeBorder(
+      Capsule(style: .continuous).strokeBorder(
         tint.opacity(contrast == .increased ? 0.9 : 0.5),
         lineWidth: contrast == .increased ? 1.5 : 1)
     )

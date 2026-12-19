@@ -199,9 +199,9 @@ public enum AuroraDesign {
     /// Widest field.
     public static let fieldWidth: Double = 420
     public static let fieldHeight: Double = 38
-    public static let mastheadHeight: Double = 36
-    public static let mastheadMark: Double = 34
-    public static let omarchyMastheadMark: Double = 36
+    public static let mastheadHeight: Double = 40
+    public static let mastheadMark: Double = 36
+    public static let omarchyMastheadMark: Double = 38
     public static let machineGlyphWidth: Double = 30
     public static let machineGlyphHeight: Double = 22
     public static let stepBarHeight: Double = 4
@@ -213,8 +213,6 @@ public enum AuroraDesign {
     public static let primaryPadding: Double = 22
     public static let secondaryPadding: Double = 18
     public static let doneMark: Double = 60
-    public static let doneCardWidth: Double = 230
-    public static let doneSymbol: Double = 20
     public static let issueBadge: Double = 44
     public static let sheetWidth: Double = 440
     public static let wideSheetWidth: Double = 520
@@ -252,8 +250,8 @@ public enum AuroraDesign {
     public static let pageTitle = TextStyle(size: 26, weight: .bold, tracking: -0.45)
     public static let doneTitle = TextStyle(size: 32, weight: .bold, tracking: -0.60)
     public static let sheetTitle = TextStyle(size: 17, weight: .semibold)
-    public static let mastheadTitle = TextStyle(size: 17, weight: .semibold)
-    public static let omarchyWordmark = TextStyle(size: 16, weight: .bold, monospaced: true)
+    public static let mastheadTitle = TextStyle(size: 19, weight: .semibold)
+    public static let omarchyWordmark = TextStyle(size: 18, weight: .bold, monospaced: true)
     public static let lede = TextStyle(size: 15, weight: .regular)
     public static let body = TextStyle(size: 14, weight: .regular)
     public static let emphasis = TextStyle(size: 14, weight: .semibold)
@@ -264,7 +262,7 @@ public enum AuroraDesign {
     public static let detail = TextStyle(size: 12, weight: .regular)
     public static let stepLabel = TextStyle(size: 12, weight: .medium)
     public static let omarchyStepLabel = TextStyle(size: 11, weight: .regular, monospaced: true)
-    public static let pill = TextStyle(size: 12, weight: .medium)
+    public static let pill = TextStyle(size: 14, weight: .medium)
     public static let machineName = TextStyle(size: 13, weight: .semibold)
     public static let machineChip = TextStyle(size: 12, weight: .regular)
     public static let cardValue = TextStyle(size: 15, weight: .semibold)

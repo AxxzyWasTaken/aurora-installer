@@ -345,11 +345,12 @@ final class InstallerView: NSViewController, NSTextFieldDelegate, NSMenuItemVali
     operationLabel = operation
     stack.setCustomSpacing(CGFloat(AuroraDesign.Space.xl), after: operation)
 
-    let barAndSteps = column(spacing: CGFloat(AuroraDesign.Space.m))
+    let barAndSteps = column(spacing: CGFloat(AuroraDesign.Space.xl))
+    barAndSteps.alignment = .centerX
     let progress = RecoveryProgressBar()
     progress.setAccessibilityLabel("Progress")
     barAndSteps.addArrangedSubview(progress)
-    progress.widthAnchor.constraint(equalTo: barAndSteps.widthAnchor).isActive = true
+    progress.widthAnchor.constraint(equalToConstant: 448).isActive = true
     progressBar = progress
 
     let stepsCard = checklist(current: model.recoveryInterface && !updating ? 0 : 1, active: true)
@@ -357,7 +358,7 @@ final class InstallerView: NSViewController, NSTextFieldDelegate, NSMenuItemVali
     stepsCard.widthAnchor.constraint(equalTo: barAndSteps.widthAnchor).isActive = true
 
     stack.addArrangedSubview(barAndSteps)
-    barAndSteps.widthAnchor.constraint(equalToConstant: 540).isActive = true
+    barAndSteps.widthAnchor.constraint(equalToConstant: 480).isActive = true
 
     content.addSubview(stack)
     NSLayoutConstraint.activate([
@@ -373,41 +374,31 @@ final class InstallerView: NSViewController, NSTextFieldDelegate, NSMenuItemVali
       model.accountAlreadyStarted
       ? "Verify your recovery account’s password to resume authorization. Your Linux login is separate."
       : "Create a separate recovery account for your Linux volume. Next, authorize it as a volume owner to manage Linux boot settings independently of your macOS account. Your Linux login is separate."
-    stack.addArrangedSubview(lede(message))
-
-    let card = RecoveryCardBox()
-    let fields = column(spacing: CGFloat(AuroraDesign.Space.m))
-    card.addSubview(fields)
-    NSLayoutConstraint.activate([
-      fields.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
-      fields.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -20),
-      fields.topAnchor.constraint(equalTo: card.topAnchor, constant: 18),
-      fields.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -18),
-    ])
+    let intro = lede(message)
+    stack.addArrangedSubview(intro)
+    stack.setCustomSpacing(CGFloat(AuroraDesign.Space.xl), after: intro)
 
     let username = NSTextField()
     username.stringValue = model.accountUsername
     username.placeholderString = "aurora-owner"
     username.delegate = self
     username.identifier = NSUserInterfaceItemIdentifier("accountUsername")
-    fields.addArrangedSubview(fieldRow("Username", field: username))
+    stack.addArrangedSubview(fieldRow("Username", field: username))
     accountUsernameField = username
 
     let password = NSSecureTextField()
     password.placeholderString = "Password"
     password.delegate = self
     password.identifier = NSUserInterfaceItemIdentifier("accountPassword")
-    fields.addArrangedSubview(fieldRow("Password", field: password))
+    stack.addArrangedSubview(fieldRow("Password", field: password))
     accountPasswordField = password
 
     let confirmation = NSSecureTextField()
     confirmation.placeholderString = "Retype password"
     confirmation.delegate = self
     confirmation.identifier = NSUserInterfaceItemIdentifier("accountConfirmation")
-    fields.addArrangedSubview(fieldRow("Retype password", field: confirmation))
+    stack.addArrangedSubview(fieldRow("Retype password", field: confirmation))
     accountConfirmationField = confirmation
-
-    stack.addArrangedSubview(card)
 
     // Explains a disabled Create Account. It is last in a top-anchored
     // stack, so showing it moves nothing above it.
@@ -428,7 +419,7 @@ final class InstallerView: NSViewController, NSTextFieldDelegate, NSMenuItemVali
   private var doneTitle: String {
     if model.accountNeedsAuthorization { return "Authorize recovery account" }
     if updating { return "Update complete" }
-    return model.recoveryInterface ? "Recovery complete" : "You’re all set"
+    return model.recoveryInterface ? "Recovery complete" : "You’re all set."
   }
 
   private func buildComplete() {
@@ -482,19 +473,9 @@ final class InstallerView: NSViewController, NSTextFieldDelegate, NSMenuItemVali
       AuroraStyle.label(
         message, AuroraDesign.Typography.lede, color: AuroraTheme.ledeText, alignment: .center,
         width: AuroraDesign.Size.textWidth))
-    stack.setCustomSpacing(CGFloat(AuroraDesign.Space.xl), after: stack.arrangedSubviews.last!)
-
-    let cards = NSStackView(views: [
-      RecoveryInfoCard(caption: "Installed", value: systemName),
-      RecoveryInfoCard(caption: "Startup volume", value: DestinationVolume.name),
-    ])
-    cards.orientation = .horizontal
-    cards.alignment = .top
-    cards.spacing = CGFloat(AuroraDesign.Space.m)
-    stack.addArrangedSubview(cards)
     content.addSubview(stack)
     NSLayoutConstraint.activate([
-      stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 8),
+      stack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
       stack.centerXAnchor.constraint(equalTo: content.centerXAnchor),
       stack.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor),
     ])

@@ -130,10 +130,10 @@ final class RecoveryChannelPill: AuroraLayerView {
     label.setContentCompressionResistancePriority(.required, for: .horizontal)
     addSubview(label)
     NSLayoutConstraint.activate([
-      label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-      label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-      label.topAnchor.constraint(equalTo: topAnchor, constant: 3),
-      label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
+      label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+      label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+      label.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+      label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
     ])
     setAccessibilityElement(true)
     setAccessibilityRole(.staticText)
@@ -660,47 +660,5 @@ final class RecoveryFieldBox: AuroraLayerView {
     layer.backgroundColor = cg(\.field)
     layer.borderWidth = 1.5
     layer.borderColor = editing ? cg(\.accent) : cg(\.fieldBorder)
-  }
-}
-
-/// A small card on the done page: a caption and a value.
-final class RecoveryInfoCard: AuroraLayerView {
-  init(caption: String, value: String, mark: NSView? = nil) {
-    super.init(frame: .zero)
-    let top = AuroraStyle.label(
-      caption, AuroraDesign.Typography.detail, color: AuroraTheme.secondaryText)
-    let bottom = AuroraStyle.label(
-      value, AuroraDesign.Typography.cardValue, color: AuroraTheme.text)
-    bottom.maximumNumberOfLines = 1
-    bottom.lineBreakMode = .byTruncatingTail
-    let valueRow = NSStackView(views: [mark, bottom].compactMap { $0 })
-    valueRow.orientation = .horizontal
-    valueRow.alignment = .centerY
-    valueRow.spacing = CGFloat(AuroraDesign.Space.s)
-    let stack = NSStackView(views: [top, valueRow])
-    stack.orientation = .vertical
-    stack.alignment = .leading
-    stack.spacing = CGFloat(AuroraDesign.Space.xs)
-    stack.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(stack)
-    NSLayoutConstraint.activate([
-      widthAnchor.constraint(equalToConstant: CGFloat(AuroraDesign.Size.doneCardWidth)),
-      stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
-      stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -18),
-      stack.topAnchor.constraint(equalTo: topAnchor, constant: 14),
-      stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -14),
-    ])
-    setAccessibilityElement(true)
-    setAccessibilityRole(.staticText)
-    setAccessibilityLabel(caption + ": " + value)
-  }
-
-  required init?(coder: NSCoder) { fatalError("Use the programmatic initializer") }
-
-  override func paint(_ layer: CALayer) {
-    layer.cornerRadius = CGFloat(AuroraDesign.Radius.card)
-    layer.backgroundColor = cg(\.surface)
-    layer.borderWidth = 1
-    layer.borderColor = cg(\.border)
   }
 }

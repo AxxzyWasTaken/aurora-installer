@@ -1,4 +1,5 @@
 import AuroraAppleInstallerTrustCore
+import AuroraDesignTokens
 import AuroraInstallerUXCore
 import SwiftUI
 
@@ -49,7 +50,7 @@ struct InstallerMasthead: View {
   /// channel whichever it is.
   var existingInstallation = false
   private static let markSpacing: CGFloat = 12
-  private static let markSize: CGFloat = 34
+  private static let markSize: CGFloat = CGFloat(AuroraDesign.Size.mastheadMark)
   /// AuroraLogo.png's artwork starts 164 of 1024 pixels in; pulling the mark
   /// left by that margin puts the visible logo on the page column's edge.
   private static let markInset = markSize * 164 / 1024
@@ -87,7 +88,10 @@ struct InstallerMasthead: View {
             custom
           } else {
             Text(flavour.productName)
-              .font(Font.title3.weight(.semibold))
+              .font(
+                .system(
+                  size: CGFloat(AuroraDesign.Typography.mastheadTitle.size), weight: .semibold)
+              )
           }
         }
         .lineLimit(1)
@@ -95,10 +99,12 @@ struct InstallerMasthead: View {
         if let channelLabel {
           // A long title truncates before the channel name does.
           Text(channelLabel)
-            .font(Font.caption.weight(.medium))
+            .font(.system(size: CGFloat(AuroraDesign.Typography.pill.size), weight: .medium))
             .foregroundStyle(flavour.palette.secondaryText.color)
-            .padding(.horizontal, Space.s).padding(.vertical, 3)
-            .overlay(Capsule().strokeBorder(flavour.palette.strongBorder.color))
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .overlay(
+              Capsule(style: .continuous).strokeBorder(flavour.palette.strongBorder.color)
+            )
             .lineLimit(1)
             .fixedSize()
             .accessibilityLabel("Channel: \(channelLabel)")

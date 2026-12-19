@@ -216,6 +216,8 @@
         candidates.last {
           ($0.models?.contains(model) ?? true)
             && (try? NativeInspectionPolicy.Version.atLeast($0.version, defaultFloor)) == true
+            && (try? NativeInspectionPolicy.Version.atLeast(
+              NativeFirmwareSelection.defaultTargetFirmwareVersion, $0.version)) == true
         }?.stubChoice
       let defaultChoice = preferred.flatMap { qualifiedChoices.contains($0) ? $0 : nil }
       let edgeEntry = eligible.last { entry in

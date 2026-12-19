@@ -90,6 +90,12 @@
       else { throw NativeFirmwareSelectionError.pinnedSourceMismatch(build: pin.build) }
     }
 
+    /// Maximum macOS stub version admitted for a default fresh installation.
+    /// Newer point releases (such as 27.2.1 / 26B131) carry different DCP and
+    /// SEP firmware and must only be selected through an explicit developer
+    /// override.
+    static let defaultTargetFirmwareVersion = "27.2"
+
     /// Execution requires usable versions. Inspection's conservative size
     /// fallback is intentionally not an installation admission rule.
     ///
@@ -187,6 +193,9 @@
           overrideKnown = true
         }
         guard try NativeInspectionPolicy.Version.atLeast(entry.version, minimum),
+          stubOverride != nil || !enforceDeviceMinimum
+            || (try NativeInspectionPolicy.Version.atLeast(
+              Self.defaultTargetFirmwareVersion, entry.version)),
           stubOverride != nil || (target.supportedFirmware?.contains(entry.version) ?? true),
           stubOverride != nil
             || (entry.models?.contains(model) ?? true),

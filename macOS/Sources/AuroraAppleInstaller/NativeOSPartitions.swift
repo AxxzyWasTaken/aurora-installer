@@ -138,6 +138,7 @@
           defer { errors.cancel() }
           let exited = DispatchSemaphore(value: 0)
           process.terminationHandler = { _ in exited.signal() }
+          try Task.checkCancellation()
           let log = InstallerProcessLog.begin(executable, arguments)
           do { try process.run() } catch {
             log?.failed("Couldn't start")
@@ -286,6 +287,7 @@
             saved.end <= end, let live = current.partitions.first(where: { $0.uuid == saved.uuid }),
             NativeESPLabelAdmission.matches(live, saved: saved, label: part.fatLabel)
           else { throw NativeOSPartitionError.changedLayout }
+          try platform.disks.verifyPartition(live, current.disk)
           created.append(live)
           expected.partitions.append(live)
           expected.partitions.sort { $0.offset < $1.offset }
@@ -310,6 +312,9 @@
         try file.publishEvidence(encode(expected), identifier: intent)
         let lease = try file.leaseForChild()
         defer { try? lease.close() }
+        // Resolve again after the snapshot and journal work, just before diskutil.
+        try platform.disks.verifyPartition(predecessor, current.disk)
+        try Task.checkCancellation()
         try platform.command(
           "/usr/sbin/diskutil",
           [
@@ -348,6 +353,7 @@
             formatted.identifier == new.identifier, formatted.type == new.type,
             formatted.offset == new.offset, formatted.size == new.size
           else { throw NativeOSPartitionError.changedLayout }
+          try platform.disks.verifyPartition(formatted, after.disk)
           remainder = after
           remainder.partitions.removeAll { $0.uuid == new.uuid }
           guard

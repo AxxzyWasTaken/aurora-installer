@@ -159,6 +159,7 @@ struct RecoveryHandoffView: View {
     PowerButtonArt(family: guide, glow: flavour.palette.accent.color)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .aspectRatio(PowerButtonArt.notebook.aspectRatio, contentMode: .fit)
+      .padding(.top, Space.m)
       .background(flavour.palette.surface.color)
       .clipShape(RoundedRectangle(cornerRadius: InstallerTheme.cardRadius, style: .continuous))
       .overlay(

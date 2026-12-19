@@ -167,15 +167,15 @@ final class RecoveryTextButton: RecoveryStyledButton {
   required init?(coder: NSCoder) { fatalError("Use the programmatic initializer") }
 }
 
-/// The error mark of the message pattern: a symbol in a tinted rounded square.
+/// The error mark of the message pattern: bare danger icon with no box container.
 final class RecoveryIssueBadge: AuroraLayerView {
   private let image = NSImageView()
 
   override init(frame frameRect: NSRect) {
     super.init(frame: frameRect)
-    let side = CGFloat(AuroraDesign.Size.issueBadge)
+    let side: CGFloat = 24
     image.translatesAutoresizingMaskIntoConstraints = false
-    image.image = AuroraStyle.symbol("exclamationmark.circle", label: "Problem")
+    image.image = AuroraStyle.symbol("exclamationmark.circle.fill", label: "Problem")
     image.contentTintColor = AuroraStyle.color(\.danger)
     image.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 20, weight: .semibold)
     // A system without the symbol shows a plain "!" in its place.
@@ -200,9 +200,7 @@ final class RecoveryIssueBadge: AuroraLayerView {
   required init?(coder: NSCoder) { fatalError("Use the programmatic initializer") }
 
   override func paint(_ layer: CALayer) {
-    layer.cornerRadius = CGFloat(AuroraDesign.Radius.card)
-    layer.backgroundColor = cg(\.dangerFill)
-    layer.borderWidth = 1
-    layer.borderColor = cg(\.dangerBorder)
+    layer.backgroundColor = nil
+    layer.borderWidth = 0
   }
 }

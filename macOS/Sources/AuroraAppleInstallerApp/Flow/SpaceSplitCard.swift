@@ -231,7 +231,7 @@ struct SpaceSplitCard: View {
   // MARK: Changes
 
   private func drag(to fraction: Double) {
-    onEditingChange(true)
+    if draggedBytes == nil { onEditingChange(true) }
     draggedBytes = Self.draggedAllocationBytes(fraction: fraction, in: plan)
   }
 
@@ -258,8 +258,8 @@ struct SpaceSplitCard: View {
 /// The disk bar: macOS (with used space drawn darker), optional Other/Free
 /// storage when present, and the new system (the brand gradient under a slowly
 /// moving hatch). When resizable, the boundary is a draggable handle with grip
-/// dots, resize cursor on hover, and arrow keys when focused; fixed free-space
-/// plans render read-only with no grip handle.
+/// dots and arrow keys when focused; fixed free-space plans render read-only
+/// with no grip handle.
 struct SpaceSplitBar: View {
   let macOSBytes: UInt64
   let macOSUsedBytes: UInt64
@@ -276,10 +276,8 @@ struct SpaceSplitBar: View {
   let onStep: (Int) -> Void
 
   @Environment(\.installerFlavour) private var flavour
-  @Environment(\.isEnabled) private var isEnabled
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var hovered = false
   @FocusState private var focused: Bool
 
   /// Compact split-bar height matching the signed-off Space mockup.
@@ -324,6 +322,9 @@ struct SpaceSplitBar: View {
         if isResizable {
           handle
             .offset(x: split - Self.handleWidth / 2)
+            .allowsHitTesting(false)
+          Color.clear
+            .contentShape(Rectangle())
             .gesture(
               DragGesture(minimumDistance: 0, coordinateSpace: .named("space-bar"))
                 .onChanged { value in onDrag(Double(value.location.x / max(1, width))) }
@@ -338,6 +339,7 @@ struct SpaceSplitBar: View {
             .accessibilityHidden(true)
         }
       }
+      .transaction { $0.animation = nil }
     }
     .coordinateSpace(.named("space-bar"))
     .frame(height: Self.height)
@@ -424,9 +426,6 @@ struct SpaceSplitBar: View {
       Rectangle()
         .fill(flavour.palette.background.color)
         .frame(width: Self.handleWidth)
-        .shadow(
-          color: flavour.palette.accent.color.opacity(hovered || focused ? 0.8 : 0),
-          radius: 8)
       VStack(spacing: 3) {
         ForEach(0..<3, id: \.self) { _ in
           Circle().fill(flavour.palette.secondaryText.color).frame(width: 3, height: 3)
@@ -435,12 +434,6 @@ struct SpaceSplitBar: View {
     }
     .frame(width: Self.handleWidth)
     .frame(maxHeight: .infinity)
-    .contentShape(Rectangle().inset(by: -6))
-    .onHover { inside in
-      hovered = inside && isEnabled
-      if hovered { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-    }
-    .animation(.easeOut(duration: InstallerMotion.fast), value: hovered)
   }
 }
 

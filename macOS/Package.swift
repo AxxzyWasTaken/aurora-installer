@@ -80,6 +80,12 @@ let package = Package(
       name: "RecoveryAccountCore", dependencies: ["RecoveryAuthorization"],
       path: "Recovery/Sources/Account"),
     .target(
+      name: "AuroraDesignTokens",
+      path: "Recovery/Sources/Design",
+      exclude: ["AuroraStyle.swift"],
+      sources: ["AuroraDesign.swift"]
+    ),
+    .target(
       name: "AuroraInstallerSystem",
       path: "Sources/AuroraInstallerSystem",
       publicHeadersPath: "include"
@@ -125,6 +131,7 @@ let package = Package(
       name: "AuroraAppleInstallerApp",
       dependencies: [
         "AuroraAppleInstallerTrustCore",
+        "AuroraDesignTokens",
         "AuroraInstallerUXCore",
         "RecoveryAccountCore",
       ],

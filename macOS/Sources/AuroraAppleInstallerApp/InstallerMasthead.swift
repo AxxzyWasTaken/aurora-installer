@@ -63,16 +63,7 @@ struct InstallerMasthead: View {
   static let badgeIndent = markSize + markSpacing - markInset
 
   var body: some View {
-    // The badge is a row of the masthead, never laid over it: a long title
-    // keeps its width, and nothing below the masthead moves under it.
-    VStack(alignment: .leading, spacing: Self.badgeSpacing) {
-      titleRow
-      if let developerModeTurnOff {
-        DeveloperModeBadge(onTurnOff: developerModeTurnOff)
-          .fixedSize()
-          .padding(.leading, Self.badgeIndent)
-      }
-    }
+    titleRow
   }
 
   private var channelLabel: String? {
@@ -111,6 +102,10 @@ struct InstallerMasthead: View {
             .lineLimit(1)
             .fixedSize()
             .accessibilityLabel("Channel: \(channelLabel)")
+        }
+        if let developerModeTurnOff {
+          DeveloperModeBadge(onTurnOff: developerModeTurnOff)
+            .fixedSize()
         }
       }
       .padding(.leading, flavour.id == .aurora ? -Self.markInset : 0)

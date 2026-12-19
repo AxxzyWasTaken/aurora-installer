@@ -55,13 +55,12 @@
       NSHostingView(rootView: root).fittingSize
     }
 
-    /// Developer mode's badge is a row of the masthead under the title, never
-    /// laid over it: at every title and the 800-point minimum window, the
-    /// masthead grows by the badge's height and the page starts below it.
+    /// Developer mode's badge sits inline beside the channel pill on the
+    /// masthead's single row without wrapping or colliding with content below.
     func testDeveloperModeBadgeSitsUnderTheTitleAtEveryTitleLength() {
       let column = InstallerPageLayout<EmptyView, EmptyView, EmptyView>.columnWidth
       let badge = size(DeveloperModeBadge(onTurnOff: {}).fixedSize())
-      XCTAssertLessThanOrEqual(InstallerMasthead.badgeIndent + badge.width, column)
+      XCTAssertLessThan(badge.width, column)
       for distribution in AuroraDistribution.allCases {
         for channel: ReleaseChannel? in [nil, .testing] {
           let plain = size(
@@ -71,9 +70,7 @@
             InstallerMasthead(distribution: distribution, device: .simulation, channel: channel)
               .environment(\.developerModeTurnOff, {})
               .frame(width: column))
-          XCTAssertGreaterThanOrEqual(
-            badged.height, plain.height + InstallerMasthead.badgeSpacing + badge.height - 0.5,
-            "\(distribution.title)")
+          XCTAssertEqual(badged.height, plain.height, accuracy: 2, "\(distribution.title)")
 
           let frames = Frames()
           let page = InstallerPageLayout {

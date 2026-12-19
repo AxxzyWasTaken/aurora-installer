@@ -69,6 +69,16 @@
       try await NativeISPANEInputs.stub(
         source: $1, machine: $2, owner: $0, workingDirectory: $3)
     }
+    /// This Mac's per-model display calibration tables
+    /// (`System/Library/Display/<Model>/*.bin`) from the stub restore image's
+    /// System volume: (owner, stub source, machine, working directory). Nil
+    /// when the image or board carries no built-in display tables.
+    typealias StubDisplayCalibration =
+      @Sendable (uid_t, URL, String, URL) async throws -> NativeDisplayCalibrationInputs.Extracted?
+    var stubDisplayCalibration: StubDisplayCalibration = {
+      try await NativeDisplayCalibrationInputs.stub(
+        source: $1, machine: $2, owner: $0, workingDirectory: $3)
+    }
     /// This Mac's speaker tuning: the model's `AID<n>` files from the pinned
     /// restore image, extracted under the working directory, and this
     /// unit's `speaker-thiele-small`.
@@ -176,6 +186,7 @@
         let machine = source.machine
         let stubWiFi = self.stubWiFi
         let stubISPANE = self.stubISPANE
+        let stubDisplayCalibration = self.stubDisplayCalibration
         let audioTuning = self.audioTuning
         async let stubWiFiTask: NativeSystemWiFiFirmware.Extracted? = {
           guard let board else { return nil }
@@ -195,6 +206,17 @@
             return nil
           }
         }
+        async let displayCalTask: NativeDisplayCalibrationInputs.Extracted? =
+          InstallerPerformance.measuring("vendor_display_calibration") {
+            do {
+              return try await stubDisplayCalibration(ownerID, sourceURL, machine, workParent)
+            } catch is CancellationError {
+              throw CancellationError()
+            } catch {
+              InstallerLog.record(.error, "Display calibration tables not collected: \(error)")
+              return nil
+            }
+          }
         async let audioTuningTask:
           (tuning: NativeAudioTuningInputs.CollectionResult, build: String?) =
             InstallerPerformance.measuring("vendor_audio_tuning") {
@@ -266,6 +288,24 @@
         if let centauri {
           try merge(centauri.package, source: "stub:preboot", into: &outputs, sources: &sources)
           try merge(centauri.fallback, into: &fallback)
+        }
+        if let dvenPath = source.displayVendorCalibration {
+          let copied = restore + dvenPath
+          if sourceRecords.contains(where: { $0.role == "Preboot" && $0.path == copied }) {
+            do {
+              let raw = try read(
+                "Preboot", copied, maximum: DisplayCalibrationFirmware.maximumRecordBytes)
+              let dven = try NativeDisplayCalibrationInputs.vendorCalibration(
+                raw, machine: source.machine)
+              try merge(
+                [dven.packageName: dven.payload], source: "stub:preboot", into: &outputs,
+                sources: &sources)
+              try merge([dven.fallbackName: dven.raw], into: &fallback)
+            } catch {
+              InstallerLog.record(
+                .error, "Display vendor calibration not collected: \(error)")
+            }
+          }
         }
         try InstallerPerformance.measure("vendor_kernel") {
           let kernel = try read("Preboot", restore + source.kernel, maximum: 256 << 20)
@@ -462,11 +502,20 @@
             NativeBluetoothCalibrationInputs.files(factory: factory),
             source: "machine:calibration", into: &outputs, sources: &sources)
         }
+        try merge(
+          NativeDisplayCalibrationInputs.factoryFiles(factory: factory),
+          source: "machine:calibration", into: &outputs, sources: &sources)
         if let ispANE = try await ispANETask {
           try merge(
             [ispANE.packageName: ispANE.data], source: "ipsw:" + ispANE.build,
             into: &outputs, sources: &sources)
           try merge([ispANE.fallbackName: ispANE.data], into: &fallback)
+        }
+        if let displayCal = try await displayCalTask {
+          try merge(
+            displayCal.packageFiles, source: "ipsw:" + displayCal.build, into: &outputs,
+            sources: &sources)
+          try merge(displayCal.fallbackFiles, into: &fallback)
         }
         // The speaker protection's parameters: the model's Apple tuning from
         // the pinned restore image and this unit's calibration, stored like

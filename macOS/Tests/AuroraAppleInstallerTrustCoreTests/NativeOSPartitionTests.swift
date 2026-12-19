@@ -56,6 +56,65 @@
       }
     }
 
+    static func metadata(installIDs: [String: Any]) throws -> Data {
+      var document = try JSONSerialization.jsonObject(with: metadata()) as! [String: Any]
+      var templates = document["os_list"] as! [[String: Any]]
+      templates[0]["aurora_install_ids"] = installIDs
+      document["os_list"] = templates
+      return try JSONSerialization.data(withJSONObject: document)
+    }
+
+    static var imageIDs: [String: Any] {
+      [
+        "kind": "install-ids-v1", "esp_serial": "1234-ABCD",
+        "boot_uuid": "b0000000-0000-4000-8000-00000000000b",
+        "root_uuid": "a0000000-0000-4000-8000-00000000000a",
+      ]
+    }
+
+    func testAPayloadThatAppliesInstallIDsNamesTheImageIDs() throws {
+      XCTAssertNil(
+        try NativeOSPartitionPlan(metadata: Self.metadata(), available: 80 << 20).installIDs)
+      let layout = try NativeOSPartitionPlan(
+        metadata: Self.metadata(installIDs: Self.imageIDs), available: 80 << 20)
+      XCTAssertEqual(
+        layout.installIDs,
+        NativeOSPartitionPlan.ImageIDs(
+          espSerial: "1234-ABCD", bootUUID: "b0000000-0000-4000-8000-00000000000b",
+          rootUUID: "a0000000-0000-4000-8000-00000000000a"))
+      let faults: [(String, Any)] = [
+        ("kind", "install-ids-v2"), ("esp_serial", "1234-ABCE"), ("esp_serial", "1234abcd"),
+        ("boot_uuid", "B0000000-0000-4000-8000-00000000000B"),
+        ("root_uuid", "b0000000-0000-4000-8000-00000000000b"), ("extra", 1),
+      ]
+      for (key, value) in faults {
+        var fields = Self.imageIDs
+        fields[key] = value
+        XCTAssertThrowsError(
+          try NativeOSPartitionPlan(
+            metadata: Self.metadata(installIDs: fields), available: 80 << 20), key)
+      }
+      XCTAssertThrowsError(
+        try NativeOSPartitionPlan(
+          metadata: Self.metadata(installIDs: ["kind": "install-ids-v1"]), available: 80 << 20))
+    }
+
+    func testAnInstallationWithItsOwnIDsFormatsTheEFIPartitionWithItsOwnSerial() throws {
+      let fixture = try Fixture(metadata: Self.metadata(installIDs: Self.imageIDs))
+      defer { fixture.remove() }
+      try fixture.prepare()
+      let own = NativeInstallIDs(
+        stubUUID: fixture.stubUUID, planDigest: fixture.base.approved.planDigest)
+      XCTAssertEqual(fixture.commands[1].0, "/sbin/newfs_msdos")
+      XCTAssertEqual(
+        fixture.commands[1].1,
+        ["-F", "32", "-v", "EFI - Fedor", "-I", own.newfsVolumeID, "/dev/rdisk0s9"])
+      XCTAssertNotEqual(own.newfsVolumeID, "0x1234ABCD")
+      // A resumed run formats nothing again.
+      try fixture.prepare()
+      XCTAssertEqual(fixture.commands.filter { $0.0 == "/sbin/newfs_msdos" }.count, 1)
+    }
+
     func testCreateAndResumePreserveUnrelatedVolumesWithoutRepeatingCommands() throws {
       let fixture = try Fixture()
       defer { fixture.remove() }
@@ -207,24 +266,26 @@
       let base: NativeStubFileTests.ExecutionFixture
       var snapshot: RemovalSnapshot
       let layout: NativeOSPartitionPlan
+      let stubUUID: String
       let stubBytes: UInt64
       var commands = [(String, [String])]()
       var stop: Int?
       var fault: String?
       var cancelAfterFirstReceipt = false
-      init() throws {
+      init(metadata: Data? = nil) throws {
         let base = try NativeStubFileTests.ExecutionFixture()
         self.base = base
         var snapshot = base.snapshot
         let target = snapshot.partitions.first { $0.offset == base.approved.offsetBytes }!
         stubBytes = target.size
+        stubUUID = target.uuid
         snapshot.partitions.removeAll {
           $0.offset >= target.end
             && $0.offset < base.approved.offsetBytes + base.approved.lengthBytes
         }
         self.snapshot = snapshot
         layout = try NativeOSPartitionPlan(
-          metadata: NativeOSPartitionTests.metadata(),
+          metadata: metadata ?? NativeOSPartitionTests.metadata(),
           available: base.approved.lengthBytes - target.size)
         let path = URL(fileURLWithPath: base.journal.path + ".native-stub-files.evidence")
         try Data("synthetic-complete-native-files".utf8).write(to: path)

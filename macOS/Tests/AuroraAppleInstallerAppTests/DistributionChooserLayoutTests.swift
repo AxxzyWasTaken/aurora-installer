@@ -85,21 +85,23 @@
           let tiles = try listed.indices.map {
             try XCTUnwrap(hosted.frames["tile-\($0)"], "\(label): tile \($0) not laid out")
           }
+          let expectedWidth = Layout.tileWidth(forCount: listed.count)
           for tile in tiles {
-            XCTAssertEqual(tile.width, Layout.tileWidth, accuracy: 0.5, label)
+            XCTAssertEqual(tile.width, expectedWidth, accuracy: 0.5, label)
             XCTAssertEqual(tile.height, Layout.tileHeight, accuracy: 0.5, label)
           }
-          // Row by row: up to four across, each row centered in the column.
+          // Row by row: up to five across, each row left-aligned to the column.
           let rows = Dictionary(grouping: tiles.indices) { $0 / Layout.tilesPerRow }
           XCTAssertEqual(rows.count, (listed.count + Layout.tilesPerRow - 1) / Layout.tilesPerRow)
           for (_, row) in rows {
             let tops = Set(row.map { tiles[$0].minY.rounded() })
             XCTAssertEqual(tops.count, 1, "\(label): a row's tiles share their top")
-            let rowCenter = (tiles[row.first!].minX + tiles[row.last!].maxX) / 2
-            XCTAssertEqual(rowCenter, choices.midX, accuracy: 1.0, "\(label): row centered")
+            XCTAssertEqual(
+              tiles[row.first!].minX, choices.minX, accuracy: 1.0, "\(label): row leading-aligned")
           }
-          // Four tiles fill the column but never pass the window's edge.
-          XCTAssertLessThanOrEqual(tiles[min(3, tiles.count - 1)].maxX, size.width, label)
+          // Full row never passes the window's edge.
+          XCTAssertLessThanOrEqual(
+            tiles[min(Layout.tilesPerRow - 1, tiles.count - 1)].maxX, size.width, label)
         }
       }
     }
@@ -114,15 +116,16 @@
       let choices = try XCTUnwrap(hosted.frames["choices"])
       let tiles = try listed.indices.map { try XCTUnwrap(hosted.frames["tile-\($0)"]) }
       XCTAssertNil(hosted.frames["tile-3"], "Omarchy card omitted from Other distributions")
-      let tileRowCenter = (tiles.first!.minX + tiles.last!.maxX) / 2
-      XCTAssertEqual(tileRowCenter, choices.midX, accuracy: 1.0, "3 distribution cards centered")
+      XCTAssertEqual(
+        tiles.first!.minX, choices.minX, accuracy: 1.0, "3 distribution cards leading-aligned")
+      XCTAssertEqual(
+        tiles.last!.maxX, choices.maxX, accuracy: 1.0, "3 distribution cards span column")
 
-      // Fedora's 3 desktops and Omarchy Next's 2 desktops stay equal width and centered.
+      // Fedora's 3 desktops and Omarchy Next's 2 desktops stay equal width and leading-aligned.
       let kde = try XCTUnwrap(hosted.frames["desktop-kde"])
       let minimal = try XCTUnwrap(hosted.frames["desktop-minimal"])
       XCTAssertEqual(kde.width, minimal.width, accuracy: 0.5)
-      XCTAssertEqual(
-        (kde.minX + minimal.maxX) / 2, choices.midX, accuracy: 1.0, "3 desktops centered")
+      XCTAssertEqual(kde.minX, choices.minX, accuracy: 1.0, "3 desktops leading-aligned")
 
       let twoDesktopHost = host(
         Self.sizes[1], DistributionFixtures.registry,
@@ -132,8 +135,7 @@
       let hypr = try XCTUnwrap(twoDesktopHost.frames["desktop-hyprland"])
       let niri = try XCTUnwrap(twoDesktopHost.frames["desktop-niri"])
       XCTAssertEqual(hypr.width, niri.width, accuracy: 0.5)
-      XCTAssertEqual(
-        (hypr.minX + niri.maxX) / 2, twoChoices.midX, accuracy: 1.0, "2 desktops centered")
+      XCTAssertEqual(hypr.minX, twoChoices.minX, accuracy: 1.0, "2 desktops leading-aligned")
     }
 
     func testEveryTileTitleFitsItsTileWithoutTruncation() throws {
@@ -302,9 +304,9 @@
     }
 
     /// SteamOS and Omarchy Next exist only as test data, yet the unchanged
-    /// chooser shows them: six equal tiles in rows of four and two, Game Mode
-    /// as a single desktop row, and Omarchy Next's two desktops as cards,
-    /// one of them a desktop no registered distribution offers.
+    /// chooser shows them: six equal tiles in rows of five and one (left-aligned),
+    /// Game Mode as a single desktop row, and Omarchy Next's two desktops as
+    /// cards, one of them a desktop no registered distribution offers.
     func testATestOnlyRegistryRendersWithoutViewChanges() throws {
       let list = DistributionFixtures.registry
       let steamOS = DistributionFixtures.steamOS
@@ -314,12 +316,10 @@
         defer { hosted.window.close() }
         let tiles = try list.indices.map { try XCTUnwrap(hosted.frames["tile-\($0)"]) }
         XCTAssertEqual(Set(tiles.map(\.size.width)).count, 1, "\(size)")
-        XCTAssertEqual(Set(tiles[..<4].map { $0.minY.rounded() }).count, 1, "\(size)")
-        XCTAssertEqual(tiles[4].minY.rounded(), tiles[5].minY.rounded(), "\(size)")
-        XCTAssertGreaterThan(tiles[4].minY, tiles[0].maxY, "\(size)")
-        let row1Center = (tiles[0].minX + tiles[3].maxX) / 2
-        let row2Center = (tiles[4].minX + tiles[5].maxX) / 2
-        XCTAssertEqual(row2Center, row1Center, accuracy: 1.0, "\(size): second row centered")
+        XCTAssertEqual(Set(tiles[..<5].map { $0.minY.rounded() }).count, 1, "\(size)")
+        XCTAssertGreaterThan(tiles[5].minY, tiles[0].maxY, "\(size)")
+        XCTAssertEqual(
+          tiles[5].minX, tiles[0].minX, accuracy: 1.0, "\(size): second row leading-aligned")
         XCTAssertNotNil(hosted.frames["desktop-only"], "\(size): Game Mode is one row")
         XCTAssertNil(hosted.frames["desktop-gamemode"], "\(size)")
         XCTAssertNotNil(hosted.frames["notice"], "\(size)")

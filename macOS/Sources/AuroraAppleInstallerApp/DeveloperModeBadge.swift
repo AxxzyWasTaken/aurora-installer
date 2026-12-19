@@ -12,19 +12,23 @@ struct DeveloperModeBadge: View {
   private var tint: Color { flavour.palette.developer.color }
 
   var body: some View {
-    HStack(spacing: Space.s) {
+    HStack(spacing: Space.xs + 2) {
       Image(systemName: "hammer.fill").imageScale(.small)
         .foregroundStyle(tint).accessibilityHidden(true)
-      Text(PlainLanguage.developerModeBadge).font(InstallerTheme.badge)
+      Text(PlainLanguage.developerModeBadge).font(Font.caption.weight(.medium))
+      Text("·")
+        .font(Font.caption.weight(.medium))
+        .foregroundStyle(flavour.palette.secondaryText.color)
+        .accessibilityHidden(true)
       Button(PlainLanguage.developerModeLeave, action: onTurnOff)
-        .buttonStyle(.borderless).controlSize(.small).font(InstallerTheme.badge)
+        .buttonStyle(.borderless).controlSize(.small).font(Font.caption.weight(.semibold))
         .contentShape(.focusEffect, Capsule())
         .accessibilityLabel(
           PlainLanguage.developerModeLeave + " " + PlainLanguage.developerModeBadge)
     }
     // Primary-colour text: orange text fails contrast in the light appearance.
     .foregroundStyle(flavour.palette.text.color)
-    .padding(.horizontal, Space.m).padding(.vertical, Space.xs)
+    .padding(.horizontal, Space.s + 2).padding(.vertical, 3)
     .background(Capsule().fill(tint.opacity(contrast == .increased ? 0.22 : 0.14)))
     .overlay(
       Capsule().strokeBorder(

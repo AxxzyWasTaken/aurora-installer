@@ -117,17 +117,13 @@ struct ReadyToInstallView<Acknowledgement: View>: View {
 
         if flavour.showsVisibleEncryptionOption, let encryption {
           Divider()
-          VStack(alignment: .leading, spacing: Space.xs) {
-            SectionLabel(text: "Customise your install", accent: true)
-            OptionToggleRow(
-              title: "Encrypt \(target.shortTitle)",
-              detail: encryption.wrappedValue ? "On" : "Off",
-              isOn: encryption
-            )
-            .disabled(!encryptionEnabled)
-          }
+          OptionToggleRow(
+            title: "Encrypt \(target.shortTitle)",
+            isOn: encryption
+          )
+          .disabled(!encryptionEnabled)
           .padding(.horizontal, Space.l)
-          .padding(.vertical, Space.s)
+          .padding(.vertical, Space.s + 2)
         }
       }
     }
@@ -195,29 +191,13 @@ struct ReadyToInstallView<Acknowledgement: View>: View {
   }
 
   private var approvalNotice: some View {
-    HStack(spacing: Space.s) {
-      Image(systemName: "key.fill")
-        .imageScale(.small)
-        .foregroundStyle(flavour.palette.noticeText.color)
-        .accessibilityHidden(true)
+    InstallerNoticeCard(
+      tone: .neutral,
+      systemImage: "key.fill",
+      title: "Password needed"
+    ) {
       Text("You’ll need your Mac login password once, to approve the startup change.")
-        .font(InstallerTheme.caption)
-        .foregroundStyle(flavour.palette.noticeText.color)
-        .fixedSize(horizontal: false, vertical: true)
     }
-    .padding(.horizontal, Space.m)
-    .padding(.vertical, Space.s)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(
-      RoundedRectangle(cornerRadius: 8, style: .continuous)
-        .fill(flavour.palette.noticeSurface.color)
-    )
-    .overlay(
-      RoundedRectangle(cornerRadius: 8, style: .continuous)
-        .strokeBorder(
-          flavour.palette.noticeBorder.color, lineWidth: contrast == .increased ? 1.5 : 1)
-    )
-    .accessibilityElement(children: .combine)
   }
 }
 

@@ -3,16 +3,16 @@ import AuroraAppleInstallerTrustCore
 import AuroraInstallerUXCore
 import SwiftUI
 
-/// The chooser's fixed geometry. The page column is 640 points wide at every
-/// supported window size (800 points and up), so four tiles fill a row and a
-/// fifth to eighth distribution wraps to a second row of the same tiles.
+/// The chooser's fixed geometry. The column spans 720 points at every
+/// supported window size (800 points and up minus 40-point margins), fitting
+/// up to five distributions cleanly on a single row without orphan wrapping.
 enum DistributionChooserLayout {
-  static let columnWidth: CGFloat = 640
-  static let tilesPerRow = 4
-  static let tileSpacing = Space.m
+  static let columnWidth: CGFloat = 720
+  static let tilesPerRow = 5
+  static let tileSpacing: CGFloat = 10
   static let tileWidth =
     (columnWidth - tileSpacing * CGFloat(tilesPerRow - 1)) / CGFloat(tilesPerRow)
-  static let tileHeight: CGFloat = 76
+  static let tileHeight: CGFloat = 80
   static let monogramSize: CGFloat = 28
   /// The tile name's room: the tile less its inner padding on both sides.
   static let tileTextWidth = tileWidth - 2 * Space.s
@@ -26,6 +26,14 @@ enum DistributionChooserLayout {
   /// centred in any room left, so its text half never shows an empty band.
   static let heroMinHeight: CGFloat = 180
   static let heroMaxHeight: CGFloat = 260
+
+  /// Tile width for a row with `count` items: stretches evenly up to
+  /// `tilesPerRow` across the full column so 3, 4, or 5 distributions fill one
+  /// clean row without dead gaps or an orphan second line.
+  static func tileWidth(forCount count: Int) -> CGFloat {
+    let columns = max(1, min(count, tilesPerRow))
+    return (columnWidth - tileSpacing * CGFloat(columns - 1)) / CGFloat(columns)
+  }
 }
 
 struct AuroraWelcomeView: View {
@@ -169,9 +177,9 @@ struct AuroraWelcomeView: View {
             }
             choices
               .fixedSize(horizontal: false, vertical: true)
-              .frame(width: Layout.columnWidth, alignment: .center)
-              .frame(maxWidth: .infinity, alignment: .center)
+              .frame(width: Layout.columnWidth, alignment: .leading)
               .chooserFrame("choices", to: onLayoutFrame)
+              .frame(maxWidth: .infinity, alignment: .leading)
           }
           .transition(.opacity)
         }
@@ -288,30 +296,32 @@ struct AuroraWelcomeView: View {
   }
 
   private var choices: some View {
-    VStack(alignment: .center, spacing: Space.s) {
+    VStack(alignment: .leading, spacing: Space.s) {
       SectionLabel(text: "Distribution")
       distributionGrid
       if selectedDistribution?.supportsDesktop == true {
-        SectionLabel(text: "Desktop").padding(.top, Space.s)
+        SectionLabel(text: "Desktop").padding(.top, Space.m)
         desktopChoice
       }
     }
   }
 
-  /// Fixed-size tiles, up to four per row, horizontally centered.
+  /// Single-row tiles for up to five distributions, sized evenly across the
+  /// full column; six or more wrap cleanly at five per row, left-aligned.
   private var distributionGrid: some View {
     let distributions = listedDistributions
+    let tileWidth = Layout.tileWidth(forCount: distributions.count)
     let rows = stride(from: 0, to: distributions.count, by: Layout.tilesPerRow).map {
       Array(distributions.indices[$0..<min($0 + Layout.tilesPerRow, distributions.count)])
     }
-    return VStack(alignment: .center, spacing: Layout.tileSpacing) {
+    return VStack(alignment: .leading, spacing: Layout.tileSpacing) {
       ForEach(rows, id: \.first) { row in
         HStack(spacing: Layout.tileSpacing) {
           ForEach(row, id: \.self) { index in
-            distributionTile(distributions[index], index: index)
+            distributionTile(distributions[index], index: index, width: tileWidth)
           }
         }
-        .frame(maxWidth: .infinity, alignment: .center)
+        .frame(maxWidth: .infinity, alignment: .leading)
       }
     }
     // Arrow keys move the choice like a radio group, a row at a time for
@@ -337,7 +347,9 @@ struct AuroraWelcomeView: View {
     .accessibilityLabel("Distribution")
   }
 
-  private func distributionTile(_ distribution: DistributionDescriptor, index: Int) -> some View {
+  private func distributionTile(
+    _ distribution: DistributionDescriptor, index: Int, width: CGFloat
+  ) -> some View {
     SelectionCard(
       selected: selection.distribution == distribution.distribution,
       label: Self.tileAccessibilityLabel(for: distribution)
@@ -355,7 +367,7 @@ struct AuroraWelcomeView: View {
           .chooserFrame("tile-title-\(index)", to: onLayoutFrame)
       }
       .padding(.horizontal, Space.s)
-      .frame(width: Layout.tileWidth, height: Layout.tileHeight)
+      .frame(width: width, height: Layout.tileHeight)
     }
     .accessibilityValue(Self.tileAccessibilityValue(for: distribution))
     .focused($focusedTile, equals: index)
@@ -389,15 +401,15 @@ struct AuroraWelcomeView: View {
           .foregroundStyle(.secondary)
       }
       .lineLimit(1)
-      .frame(maxWidth: .infinity, alignment: .center)
+      .frame(maxWidth: .infinity, alignment: .leading)
       .accessibilityElement(children: .combine)
       .chooserFrame("desktop-only", to: onLayoutFrame)
     } else {
-      // Fixed three-column card width, centered horizontally whatever the count.
+      // Three-column desktop cards aligned with the left-aligned section label.
       let rows = stride(from: 0, to: desktops.count, by: Layout.desktopColumns).map {
         Array(desktops[$0..<min($0 + Layout.desktopColumns, desktops.count)])
       }
-      VStack(alignment: .center, spacing: Space.m) {
+      VStack(alignment: .leading, spacing: Space.m) {
         ForEach(rows.indices, id: \.self) { rowIndex in
           HStack(alignment: .top, spacing: Layout.desktopCardSpacing) {
             ForEach(rows[rowIndex]) { desktop in
@@ -420,7 +432,7 @@ struct AuroraWelcomeView: View {
               .chooserFrame("desktop-\(desktop.desktop.rawValue)", to: onLayoutFrame)
             }
           }
-          .frame(maxWidth: .infinity, alignment: .center)
+          .frame(maxWidth: .infinity, alignment: .leading)
         }
       }
       .onMoveCommand { direction in

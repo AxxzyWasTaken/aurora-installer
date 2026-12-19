@@ -247,7 +247,7 @@
       XCTAssertEqual(download.headline, "The network connection failed")
     }
 
-    func testSystemClockWarningIsSilentUnlessSNTPConfirmedSkew() {
+    func testSystemClockWarningIsSilentUnlessSNTPReportedSkewAndNeverSuggestsSNTP() {
       XCTAssertNil(PlainLanguage.systemClockWarning(for: .valid))
       XCTAssertNil(PlainLanguage.systemClockWarning(for: .unavailable))
 
@@ -257,17 +257,17 @@
       XCTAssertTrue(pastWarning?.contains("in the past") == true)
       XCTAssertTrue(pastWarning?.contains("System Settings → General → Date & Time") == true)
       XCTAssertTrue(pastWarning?.contains("Set time and date automatically") == true)
-      XCTAssertTrue(pastWarning?.contains("sudo sntp -sS time.apple.com") == true)
+      XCTAssertFalse(pastWarning?.localizedCaseInsensitiveContains("sntp") == true)
 
       let futureWarning = PlainLanguage.systemClockWarning(
         for: .skewed(skew: 7_200, server: "time.apple.com"))
       XCTAssertNotNil(futureWarning)
       XCTAssertTrue(futureWarning?.contains("in the future") == true)
-      XCTAssertTrue(futureWarning?.contains("sudo sntp -sS time.apple.com") == true)
+      XCTAssertTrue(futureWarning?.contains("System Settings → General → Date & Time") == true)
+      XCTAssertFalse(futureWarning?.localizedCaseInsensitiveContains("sntp") == true)
     }
 
-    func testCertificateDateErrorsShowClockGuidanceAndUnrelatedErrorsStayGeneric() {
-      let skewed = SystemClockStatus.skewed(skew: -86_400, server: "time.nist.gov")
+    func testCertificateDateErrorsShowClockGuidanceAndBareSecureFailureStaysGeneric() {
       let sslExpired = URLError(
         .secureConnectionFailed,
         userInfo: [
@@ -278,7 +278,6 @@
         PlainLanguage.failure(for: URLError(.serverCertificateNotYetValid)),
         PlainLanguage.failure(for: URLError(.serverCertificateHasBadDate)),
         PlainLanguage.failure(for: sslExpired),
-        PlainLanguage.failure(for: URLError(.secureConnectionFailed), clockStatus: skewed),
         PlainLanguage.failure(
           for: InstallerReleaseConfigurationError.catalogCertificateDateInvalid(
             URLError.secureConnectionFailed.rawValue)),
@@ -288,38 +287,34 @@
         PlainLanguage.failure(
           for: InstallerReleaseConfigurationError.catalogUnreachable(
             URLError.serverCertificateHasBadDate.rawValue)),
-        PlainLanguage.failure(
-          for: InstallerReleaseConfigurationError.catalogUnreachable(
-            URLError.secureConnectionFailed.rawValue),
-          clockStatus: skewed),
       ]
       for failure in clockFailures {
         XCTAssertEqual(failure.headline, PlainLanguage.certificateDateFailureHeadline)
         XCTAssertTrue(failure.remedy?.contains("System Settings → General → Date & Time") == true)
-        XCTAssertTrue(failure.remedy?.contains("sudo sntp -sS time.apple.com") == true)
+        XCTAssertTrue(failure.remedy?.contains("Set time and date automatically") == true)
+        XCTAssertFalse(failure.plainDetail.localizedCaseInsensitiveContains("sntp"))
+        XCTAssertFalse(failure.remedy?.localizedCaseInsensitiveContains("sntp") == true)
         XCTAssertEqual(failure.actionURL, PlainLanguage.dateTimeSettingsURL)
         XCTAssertEqual(failure.actionTitle, PlainLanguage.openDateAndTime)
         XCTAssertTrue(PlainLanguage.checkAgainCanHelp(failure))
       }
 
-      // Unrelated network/timeout/TLS errors on a healthy or unchecked clock show no clock hint.
+      // Unrelated network/timeout errors and bare -1200 failures never show a clock hint.
       let unrelatedNetwork: [FailureDisplay] = [
-        PlainLanguage.failure(for: URLError(.notConnectedToInternet), clockStatus: .valid),
-        PlainLanguage.failure(for: URLError(.timedOut), clockStatus: .valid),
-        PlainLanguage.failure(for: URLError(.secureConnectionFailed), clockStatus: .valid),
-        PlainLanguage.failure(for: URLError(.secureConnectionFailed), clockStatus: .unavailable),
+        PlainLanguage.failure(for: URLError(.notConnectedToInternet)),
+        PlainLanguage.failure(for: URLError(.timedOut)),
+        PlainLanguage.failure(for: URLError(.secureConnectionFailed)),
         PlainLanguage.failure(
           for: InstallerReleaseConfigurationError.catalogUnreachable(
-            URLError.secureConnectionFailed.rawValue),
-          clockStatus: .valid),
+            URLError.secureConnectionFailed.rawValue)),
         PlainLanguage.failure(
           for: InstallerReleaseConfigurationError.catalogUnreachable(
-            URLError.notConnectedToInternet.rawValue),
-          clockStatus: .valid),
+            URLError.notConnectedToInternet.rawValue)),
       ]
       for failure in unrelatedNetwork {
         XCTAssertNotEqual(failure.headline, PlainLanguage.certificateDateFailureHeadline)
-        XCTAssertFalse(failure.remedy?.contains("sntp") == true)
+        XCTAssertFalse(failure.remedy?.contains("Date & Time") == true)
+        XCTAssertFalse(failure.remedy?.localizedCaseInsensitiveContains("sntp") == true)
         XCTAssertNil(failure.actionURL)
       }
     }

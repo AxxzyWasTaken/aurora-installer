@@ -102,40 +102,22 @@
     public private(set) var edgeCheck: EdgeCatalogCheck?
     private var channelAvailabilityRequest = 0
 
-    /// Latest non-blocking SNTP clock check result; `.unavailable` until checked.
+    /// Latest advisory SNTP clock check result; `.unavailable` until checked.
     public private(set) var clockStatus: SystemClockStatus = .unavailable
     private var clockCheckRequest = 0
 
-    /// Actionable clock warning only when SNTP confirmed a skewed clock; `nil` otherwise.
+    /// Advisory clock warning only when SNTP reported a skewed clock; `nil` otherwise.
     public var systemClockWarning: String? {
       PlainLanguage.systemClockWarning(for: clockStatus)
     }
 
-    /// Queries SNTP asynchronously without holding up host inspection.
+    /// Queries SNTP asynchronously for the advisory banner without affecting TLS errors.
     public func refreshSystemClock() async {
       clockCheckRequest += 1
       let request = clockCheckRequest
       let status = await environment.checkSystemClock()
       guard request == clockCheckRequest else { return }
       clockStatus = status
-    }
-
-    /// Translates `error` into a failure card, checking SNTP on demand when an
-    /// ambiguous `.secureConnectionFailed` (`-1200`) could stem from a wrong clock.
-    private func failureDisplay(
-      for error: any Error,
-      retryRecoveryAvailable: Bool = false
-    ) async -> FailureDisplay {
-      if clockStatus == .unavailable,
-        SystemClockCheck.isAmbiguousSecureConnectionFailure(error)
-      {
-        clockStatus = await environment.checkSystemClock()
-      }
-      return PlainLanguage.failure(
-        for: error,
-        retryRecoveryAvailable: retryRecoveryAvailable,
-        clockStatus: clockStatus
-      )
     }
 
     /// Re-reads every channel's signed catalog. Separate from `inspect()` so
@@ -448,10 +430,10 @@
           hasExecutionStarted = false
         }
         if hasExecutionStarted {
-          phase = .failed(await failureDisplay(for: error))
+          phase = .failed(PlainLanguage.failure(for: error))
           await refreshPendingOptions(after: error)
         } else {
-          phase = .unsupported(await failureDisplay(for: error))
+          phase = .unsupported(PlainLanguage.failure(for: error))
         }
       }
     }
@@ -783,9 +765,7 @@
             }
           } else {
             stopPrefetch()
-            let failure = await failureDisplay(for: error)
-            guard operationID == request.id else { continue }
-            phase = .failed(failure)
+            phase = .failed(PlainLanguage.failure(for: error))
           }
         }
         if operationID == request.id { isBusy = false }

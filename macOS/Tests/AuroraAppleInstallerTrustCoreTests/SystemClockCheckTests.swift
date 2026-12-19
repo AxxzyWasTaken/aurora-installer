@@ -261,28 +261,26 @@
       XCTAssertFalse(status.isSkewed)
     }
 
-    func testCertificateDateErrorClassificationMatchesOnlyCertDateOrSkewedTLS() {
-      let skewed = SystemClockStatus.skewed(skew: -3_600, server: "time.nist.gov")
-
-      // Explicit TLS cert-date URLError codes always trigger, even without SNTP.
+    func testCertificateDateErrorClassificationReliesStrictlyOnTLSErrorChain() {
+      // Explicit TLS cert-date URLError codes always trigger.
       XCTAssertTrue(
-        SystemClockCheck.isCertificateDateError(
-          URLError(.serverCertificateNotYetValid), clockStatus: .valid)
+        SystemClockCheck.isCertificateDateError(URLError(.serverCertificateNotYetValid))
       )
       XCTAssertTrue(
-        SystemClockCheck.isCertificateDateError(
-          URLError(.serverCertificateNotYetValid), clockStatus: .unavailable)
+        SystemClockCheck.isCertificateDateError(URLError(.serverCertificateHasBadDate))
       )
       XCTAssertTrue(
-        SystemClockCheck.isCertificateDateError(
-          URLError(.serverCertificateHasBadDate), clockStatus: .valid)
+        SystemClockCheck.isCertificateDateURLErrorCode(
+          URLError.serverCertificateNotYetValid.rawValue
+        )
       )
       XCTAssertTrue(
-        SystemClockCheck.isCertificateDateError(
-          URLError(.serverCertificateHasBadDate), clockStatus: .unavailable)
+        SystemClockCheck.isCertificateDateURLErrorCode(
+          URLError.serverCertificateHasBadDate.rawValue
+        )
       )
 
-      // .secureConnectionFailed (-1200) with underlying cert-date SSL/Sec status triggers.
+      // .secureConnectionFailed (-1200) triggers ONLY with an explicit cert-date status code.
       for statusCode in [-9814, -9815, -9828, -67818] {
         let osStatusUnderlying = NSError(domain: NSOSStatusErrorDomain, code: statusCode)
         let osStatusError = URLError(
@@ -290,7 +288,7 @@
           userInfo: [NSUnderlyingErrorKey: osStatusUnderlying]
         )
         XCTAssertTrue(
-          SystemClockCheck.isCertificateDateError(osStatusError, clockStatus: .valid),
+          SystemClockCheck.isCertificateDateError(osStatusError),
           "OSStatus \(statusCode) should trigger"
         )
 
@@ -302,18 +300,20 @@
           ]
         )
         XCTAssertTrue(
-          SystemClockCheck.isCertificateDateError(cfStreamError, clockStatus: .unavailable),
+          SystemClockCheck.isCertificateDateError(cfStreamError),
           "kCFStreamErrorDomainSSL \(statusCode) should trigger"
         )
       }
 
-      // Bare .secureConnectionFailed (-1200) triggers ONLY when SNTP confirmed a skewed clock.
-      let bareTLS = URLError(.secureConnectionFailed)
-      XCTAssertTrue(SystemClockCheck.isCertificateDateError(bareTLS, clockStatus: skewed))
-      XCTAssertFalse(SystemClockCheck.isCertificateDateError(bareTLS, clockStatus: .valid))
-      XCTAssertFalse(SystemClockCheck.isCertificateDateError(bareTLS, clockStatus: .unavailable))
+      // Bare .secureConnectionFailed (-1200) must NEVER be classified as a cert-date error.
+      XCTAssertFalse(
+        SystemClockCheck.isCertificateDateError(URLError(.secureConnectionFailed))
+      )
+      XCTAssertFalse(
+        SystemClockCheck.isCertificateDateURLErrorCode(URLError.secureConnectionFailed.rawValue)
+      )
 
-      // Unrelated SSL error on a healthy clock does NOT trigger.
+      // Unrelated SSL error (e.g. untrusted chain / MITM) does NOT trigger.
       let unrelatedSSL = URLError(
         .secureConnectionFailed,
         userInfo: [
@@ -321,10 +321,7 @@
           "_kCFStreamErrorCodeKey": NSNumber(value: -9807),
         ]
       )
-      XCTAssertFalse(SystemClockCheck.isCertificateDateError(unrelatedSSL, clockStatus: .valid))
-      XCTAssertFalse(
-        SystemClockCheck.isCertificateDateError(unrelatedSSL, clockStatus: .unavailable)
-      )
+      XCTAssertFalse(SystemClockCheck.isCertificateDateError(unrelatedSSL))
 
       // Ordinary network/DNS/timeout/untrusted errors never trigger.
       for code: URLError.Code in [
@@ -332,11 +329,7 @@
         .serverCertificateUntrusted,
       ] {
         XCTAssertFalse(
-          SystemClockCheck.isCertificateDateError(URLError(code), clockStatus: .valid),
-          "\(code) should not trigger on valid clock"
-        )
-        XCTAssertFalse(
-          SystemClockCheck.isCertificateDateError(URLError(code), clockStatus: skewed),
+          SystemClockCheck.isCertificateDateError(URLError(code)),
           "\(code) should not trigger as cert-date error"
         )
       }
@@ -385,30 +378,29 @@
     }
 
     func testPayloadPrefetchFailureMentionsClockOnlyForCertificateDateErrors() {
-      let certMessage = PayloadPrefetchFailure.reason(
-        for: URLError(.serverCertificateNotYetValid)
+      let sslExpired = URLError(
+        .secureConnectionFailed,
+        userInfo: [NSUnderlyingErrorKey: NSError(domain: NSOSStatusErrorDomain, code: -9828)]
       )
-      XCTAssertTrue(certMessage.contains("date and time"))
-      XCTAssertTrue(certMessage.contains("sudo sntp -sS time.apple.com"))
-
-      let badDateMessage = PayloadPrefetchFailure.reason(
-        for: URLError(.serverCertificateHasBadDate)
-      )
-      XCTAssertTrue(badDateMessage.contains("date and time"))
-
-      let skewedTLS = PayloadPrefetchFailure.reason(
-        for: URLError(.secureConnectionFailed),
-        clockStatus: .skewed(skew: -7_200, server: "time.nist.gov")
-      )
-      XCTAssertTrue(skewedTLS.contains("date and time"))
+      for certError in [
+        URLError(.serverCertificateNotYetValid),
+        URLError(.serverCertificateHasBadDate),
+        sslExpired,
+      ] {
+        let message = PayloadPrefetchFailure.reason(for: certError)
+        XCTAssertTrue(message.contains("date and time"))
+        XCTAssertTrue(message.contains("System Settings → General → Date & Time"))
+        XCTAssertFalse(message.localizedCaseInsensitiveContains("sntp"))
+      }
 
       for unrelated: URLError in [
         URLError(.notConnectedToInternet),
         URLError(.timedOut),
         URLError(.secureConnectionFailed),
       ] {
-        let message = PayloadPrefetchFailure.reason(for: unrelated, clockStatus: .valid)
-        XCTAssertFalse(message.contains("sntp"), "\(unrelated.code) should not mention sntp")
+        let message = PayloadPrefetchFailure.reason(for: unrelated)
+        XCTAssertFalse(message.contains("date and time"), "\(unrelated.code) should stay generic")
+        XCTAssertFalse(message.localizedCaseInsensitiveContains("sntp"))
         XCTAssertTrue(message.hasPrefix("The download was interrupted:"))
       }
     }

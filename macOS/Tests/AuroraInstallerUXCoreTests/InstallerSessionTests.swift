@@ -8,36 +8,40 @@
 
   @MainActor
   final class InstallerSessionTests: XCTestCase {
-    func testBareSecureConnectionFailureUsesSNTPClockCheckToDecideClockHint() async {
-      let skewedEnvironment = MockInstallerEnvironment()
-      skewedEnvironment.clockStatus = .skewed(skew: -86_400, server: "time.nist.gov")
-      skewedEnvironment.prepareError = InstallerReleaseConfigurationError.catalogUnreachable(
+    func testSkewedSNTPClockNeverMasksBareSecureConnectionFailure() async {
+      // Even when SNTP reports a skewed clock (which could be forged by an on-path attacker),
+      // a bare -1200 secureConnectionFailed error stays a normal network/catalog failure.
+      let catalogEnvironment = MockInstallerEnvironment()
+      catalogEnvironment.clockStatus = .skewed(skew: -86_400, server: "time.nist.gov")
+      catalogEnvironment.prepareError = InstallerReleaseConfigurationError.catalogUnreachable(
         URLError.secureConnectionFailed.rawValue)
-      let skewedSession = InstallerSession(environment: skewedEnvironment)
-      await skewedSession.inspect()
-      await skewedSession.continueToPlan()
-      XCTAssertEqual(skewedEnvironment.clockCheckCount, 1)
-      guard case .failed(let skewedFailure) = skewedSession.phase else {
+      let catalogSession = InstallerSession(environment: catalogEnvironment)
+      await catalogSession.refreshSystemClock()
+      XCTAssertNotNil(catalogSession.systemClockWarning)
+      XCTAssertFalse(
+        catalogSession.systemClockWarning?.localizedCaseInsensitiveContains("sntp") == true)
+      await catalogSession.inspect()
+      await catalogSession.continueToPlan()
+      guard case .failed(let catalogFailure) = catalogSession.phase else {
         return XCTFail("Expected failed phase")
       }
-      XCTAssertEqual(skewedFailure.headline, PlainLanguage.certificateDateFailureHeadline)
-      XCTAssertEqual(skewedFailure.actionURL, PlainLanguage.dateTimeSettingsURL)
-      XCTAssertNotNil(skewedSession.systemClockWarning)
+      XCTAssertEqual(catalogFailure.headline, "The release list couldn’t be downloaded")
+      XCTAssertNotEqual(catalogFailure.headline, PlainLanguage.certificateDateFailureHeadline)
+      XCTAssertNil(catalogFailure.actionURL)
 
-      let validEnvironment = MockInstallerEnvironment()
-      validEnvironment.clockStatus = .valid
-      validEnvironment.prepareError = InstallerReleaseConfigurationError.catalogUnreachable(
-        URLError.secureConnectionFailed.rawValue)
-      let validSession = InstallerSession(environment: validEnvironment)
-      await validSession.inspect()
-      await validSession.continueToPlan()
-      XCTAssertEqual(validEnvironment.clockCheckCount, 1)
-      guard case .failed(let validFailure) = validSession.phase else {
+      let urlEnvironment = MockInstallerEnvironment()
+      urlEnvironment.clockStatus = .skewed(skew: -86_400, server: "time.nist.gov")
+      urlEnvironment.prepareError = URLError(.secureConnectionFailed)
+      let urlSession = InstallerSession(environment: urlEnvironment)
+      await urlSession.refreshSystemClock()
+      await urlSession.inspect()
+      await urlSession.continueToPlan()
+      guard case .failed(let urlFailure) = urlSession.phase else {
         return XCTFail("Expected failed phase")
       }
-      XCTAssertEqual(validFailure.headline, "The release list couldn’t be downloaded")
-      XCTAssertNil(validFailure.actionURL)
-      XCTAssertNil(validSession.systemClockWarning)
+      XCTAssertEqual(urlFailure.headline, "The network connection failed")
+      XCTAssertNotEqual(urlFailure.headline, PlainLanguage.certificateDateFailureHeadline)
+      XCTAssertNil(urlFailure.actionURL)
     }
 
     func testMissingBundledHelperStopsBeforeSubmissionAndDropsTheOldApproval() async throws {

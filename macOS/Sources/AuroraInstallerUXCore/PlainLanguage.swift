@@ -163,17 +163,18 @@
       string: "x-apple.systempreferences:com.apple.Date-Time-Settings.extension")!
     public static let certificateDateFailureHeadline = "Check this Mac’s date and time"
 
-    /// Returns an actionable clock warning only when SNTP confirmed a skewed clock.
+    /// Returns an advisory clock warning only when SNTP reported a skewed clock.
     ///
     /// Returns `nil` when the clock is valid or could not be checked (fail-open), so healthy or
-    /// offline Macs see zero extra UI.
+    /// offline Macs see zero extra UI. Advisory only: never affects TLS verification or error
+    /// classification.
     public static func systemClockWarning(for status: SystemClockStatus) -> String? {
       guard case .skewed(let skew, _) = status else {
         return nil
       }
       let direction = skew < 0 ? "in the past" : "in the future"
       return
-        "This Mac’s date and time are set \(direction), which can prevent secure downloads from verifying. Turn on Set time and date automatically in System Settings → General → Date & Time, or run sudo sntp -sS time.apple.com in Terminal, then try again."
+        "This Mac’s date and time appear to be set \(direction), which can prevent secure downloads from verifying. Verify the date and time in System Settings → General → Date & Time and turn on Set time and date automatically, then try again."
     }
     public static let helperBeingReplacedHeadline = "The installation service is being updated"
     public static let helperBeingReplacedDetail =
@@ -995,8 +996,7 @@
     /// lost behind the plain-language headline.
     public static func failure(
       for error: any Error,
-      retryRecoveryAvailable: Bool = false,
-      clockStatus: SystemClockStatus = .unavailable
+      retryRecoveryAvailable: Bool = false
     ) -> FailureDisplay {
       let technical = String(describing: error)
 
@@ -1208,7 +1208,7 @@
         return macOSSpaceShortfall(shortfall, technicalDetail: technical)
       }
       if let urlError = error as? URLError {
-        if SystemClockCheck.isCertificateDateError(urlError, clockStatus: clockStatus) {
+        if SystemClockCheck.isCertificateDateError(urlError) {
           return certificateDateFailure(technicalDetail: technical)
         }
         return FailureDisplay(
@@ -1401,7 +1401,7 @@
         case .catalogCertificateDateInvalid:
           return certificateDateFailure(technicalDetail: technical)
         case .catalogUnreachable(let code):
-          if SystemClockCheck.isCertificateDateURLErrorCode(code, clockStatus: clockStatus) {
+          if SystemClockCheck.isCertificateDateURLErrorCode(code) {
             return certificateDateFailure(technicalDetail: technical)
           }
           return FailureDisplay(
@@ -1471,7 +1471,7 @@
       )
     }
 
-    /// A TLS certificate date mismatch caused by an incorrect Mac system clock.
+    /// A TLS certificate date mismatch reported directly by the TLS error chain.
     private static func certificateDateFailure(technicalDetail: String) -> FailureDisplay {
       FailureDisplay(
         headline: certificateDateFailureHeadline,
@@ -1479,7 +1479,7 @@
           "The installer couldn’t verify the server’s security certificate because this Mac’s date and time appear to be wrong. Nothing was installed.",
         technicalDetail: technicalDetail,
         remedy:
-          "Turn on Set time and date automatically in System Settings → General → Date & Time, or run sudo sntp -sS time.apple.com in Terminal, then choose Check again.",
+          "Verify the date and time in System Settings → General → Date & Time and turn on Set time and date automatically, then choose Check again.",
         actionURL: dateTimeSettingsURL,
         actionTitle: openDateAndTime
       )

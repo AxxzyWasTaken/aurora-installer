@@ -79,10 +79,7 @@
       return false
     }
 
-    public static func reason(
-      for error: any Error,
-      clockStatus: SystemClockStatus = .unavailable
-    ) -> String {
+    public static func reason(for error: any Error) -> String {
       switch error {
       case PayloadPrefetchError.failed(let message):
         return message
@@ -109,10 +106,10 @@
       case ArtifactStageError.bundledArtifactMissing(let name):
         return "The offline installer is missing \(name). Download a complete copy."
       case let urlError as URLError:
-        if SystemClockCheck.isCertificateDateError(urlError, clockStatus: clockStatus) {
+        if SystemClockCheck.isCertificateDateError(urlError) {
           return "The download couldn’t verify the server’s security certificate because this "
-            + "Mac’s date and time appear to be wrong. Turn on Set time and date automatically "
-            + "in System Settings → General → Date & Time, or run sudo sntp -sS time.apple.com, "
+            + "Mac’s date and time appear to be wrong. Verify the date and time in System "
+            + "Settings → General → Date & Time and turn on Set time and date automatically, "
             + "then try again."
         }
         return "The download was interrupted: \(urlError.localizedDescription)"

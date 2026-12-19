@@ -394,18 +394,14 @@
       return .unavailable
     }
 
-    /// Returns `true` when `error` is a TLS certificate-date failure.
+    /// Returns `true` when `error` itself reports a TLS certificate-date failure.
     ///
     /// Matches `URLError.serverCertificateHasBadDate` (`-1201`),
     /// `URLError.serverCertificateNotYetValid` (`-1204`), and
-    /// `URLError.secureConnectionFailed` (`-1200`) when its underlying error chain names a
-    /// certificate-date status code or when `clockStatus` already confirmed a skewed clock.
-    /// Ordinary network, DNS, timeout, or unrelated TLS failures on a healthy clock return
-    /// `false`.
-    public static func isCertificateDateError(
-      _ error: any Error,
-      clockStatus: SystemClockStatus = .unavailable
-    ) -> Bool {
+    /// `URLError.secureConnectionFailed` (`-1200`) only when its underlying error chain
+    /// explicitly names a certificate-date status code. Unauthenticated SNTP state is never
+    /// consulted here so a forged SNTP reply cannot mask an unrelated TLS/MITM `-1200` error.
+    public static func isCertificateDateError(_ error: any Error) -> Bool {
       guard let urlError = error as? URLError else {
         return false
       }
@@ -413,42 +409,21 @@
       case .serverCertificateHasBadDate, .serverCertificateNotYetValid:
         return true
       case .secureConnectionFailed:
-        if hasCertificateDateUnderlyingError(urlError as NSError) {
-          return true
-        }
-        return clockStatus.isSkewed
+        return hasCertificateDateUnderlyingError(urlError as NSError)
       default:
         return false
       }
     }
 
-    /// Returns `true` when a raw `URLError.Code` value directly names a certificate-date error
-    /// or is `.secureConnectionFailed` paired with a confirmed skewed SNTP clock.
-    public static func isCertificateDateURLErrorCode(
-      _ rawCode: Int,
-      clockStatus: SystemClockStatus = .unavailable
-    ) -> Bool {
+    /// Returns `true` when a raw `URLError.Code` value directly names a certificate-date error.
+    public static func isCertificateDateURLErrorCode(_ rawCode: Int) -> Bool {
       switch rawCode {
       case URLError.serverCertificateHasBadDate.rawValue,
         URLError.serverCertificateNotYetValid.rawValue:
         return true
-      case URLError.secureConnectionFailed.rawValue:
-        return clockStatus.isSkewed
       default:
         return false
       }
-    }
-
-    /// Returns `true` when `error` is a bare `.secureConnectionFailed` (`-1200`) whose cause
-    /// could be a bad system clock and is worth checking with SNTP.
-    public static func isAmbiguousSecureConnectionFailure(_ error: any Error) -> Bool {
-      if let urlError = error as? URLError, urlError.code == .secureConnectionFailed {
-        return !hasCertificateDateUnderlyingError(urlError as NSError)
-      }
-      if case InstallerReleaseConfigurationError.catalogUnreachable(let code) = error {
-        return code == URLError.secureConnectionFailed.rawValue
-      }
-      return false
     }
 
     private static func hasCertificateDateUnderlyingError(

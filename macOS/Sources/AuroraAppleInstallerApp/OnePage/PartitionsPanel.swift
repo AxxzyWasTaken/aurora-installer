@@ -174,7 +174,7 @@ struct PartitionRowView: View {
       .fixedSize()
       .accessibilityLabel("More actions for \(row.name)")
     case .otherLinux, .other:
-      if row.kind == .otherLinux {
+      if row.kind == .otherLinux, row.hasStartupVolume {
         Text(PlainLanguage.partitionsNotByAurora)
           .font(InstallerTheme.caption).foregroundStyle(InstallerTheme.secondaryText)
       }
@@ -184,10 +184,14 @@ struct PartitionRowView: View {
 
   private var eraseButton: some View {
     let erase = row.erase ?? .unavailable(DiskLayoutDisplay.eraseUnavailableReason)
-    return Button("Erase…") { onErase(row) }
+    return Button(row.canReclaimSpace ? "Reclaim Space…" : "Erase…") { onErase(row) }
       .partitionRowButton()
       .disabled(!enabled || !erase.isAvailable)
-      .help(erase.reason ?? "Erase \(row.name) and leave its space free.")
+      .help(
+        erase.reason
+          ?? (!row.canReclaimSpace
+            ? "Erase \(row.name) and leave its space free."
+            : "Delete these partitions and leave their space free."))
   }
 }
 
@@ -529,7 +533,7 @@ struct EraseInstallationSheet: View {
       HStack(alignment: .top, spacing: Space.m) {
         InstallationIcon(icon: row.icon, size: 44)
         VStack(alignment: .leading, spacing: Space.xxs) {
-          Text("Erase \(row.name)?")
+          Text(row.canReclaimSpace ? "Delete the unused Linux partitions?" : "Erase \(row.name)?")
             .font(InstallerTheme.sheetTitle)
             .accessibilityAddTraits(.isHeader)
             .accessibilityFocused($titleFocused)

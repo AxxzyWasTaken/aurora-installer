@@ -157,6 +157,12 @@
     /// System Settings → General → Software Update.
     public static let softwareUpdateSettingsURL = URL(
       string: "x-apple.systempreferences:com.apple.Software-Update-Settings.extension")!
+    public static let openDateAndTime = "Open Date & Time"
+    /// System Settings → General → Date & Time.
+    public static let dateTimeSettingsURL = URL(
+      string: "x-apple.systempreferences:com.apple.Date-Time-Settings.extension")!
+    public static let certificateDateFailureHeadline = "Couldn’t verify a secure connection"
+    public static let catalogDateFailureHeadline = "Couldn’t verify the release list for this date"
     public static let helperBeingReplacedHeadline = "The installation service is being updated"
     public static let helperBeingReplacedDetail =
       "Another copy of the installer is updating the service. The disk wasn’t changed. Try again in a moment."
@@ -977,7 +983,9 @@
     /// lost behind the plain-language headline.
     public static func failure(
       for error: any Error,
-      retryRecoveryAvailable: Bool = false
+      retryRecoveryAvailable: Bool = false,
+      now: Date = Date(),
+      timeZone: TimeZone = .current
     ) -> FailureDisplay {
       let technical = String(describing: error)
 
@@ -1188,7 +1196,10 @@
       if let shortfall = error as? MacOSFreeSpaceShortfall {
         return macOSSpaceShortfall(shortfall, technicalDetail: technical)
       }
-      if error is URLError {
+      if let urlError = error as? URLError {
+        if SystemClockCheck.isCertificateDateError(urlError) {
+          return certificateDateFailure(technicalDetail: technical, now: now, timeZone: timeZone)
+        }
         return FailureDisplay(
           headline: "The network connection failed",
           plainDetail: "The installer couldn’t reach the server.",
@@ -1376,7 +1387,13 @@
             technicalDetail: technical,
             remedy: "Open Details, then try again."
           )
-        case .catalogUnreachable:
+        case .catalogCertificateDateInvalid:
+          return certificateDateFailure(technicalDetail: technical, now: now, timeZone: timeZone)
+        case .catalogUnreachable(let code):
+          if SystemClockCheck.isCertificateDateURLErrorCode(code) {
+            return certificateDateFailure(
+              technicalDetail: technical, now: now, timeZone: timeZone)
+          }
           return FailureDisplay(
             headline: "The release list couldn’t be downloaded",
             plainDetail:
@@ -1425,13 +1442,19 @@
       }
 
       if let catalog = error as? SupportCatalogError {
-        return FailureDisplay(
-          headline: "The release list couldn’t be verified",
-          plainDetail:
-            "Its signature or version doesn’t match what this installer needs. Installation can’t continue.",
-          technicalDetail: String(describing: catalog),
-          remedy: "Try again later, or download the latest installer."
-        )
+        switch catalog {
+        case .notYetValid, .expired:
+          return catalogDateFailure(
+            technicalDetail: String(describing: catalog), now: now, timeZone: timeZone)
+        default:
+          return FailureDisplay(
+            headline: "The release list couldn’t be verified",
+            plainDetail:
+              "Its signature or version doesn’t match what this installer needs. Installation can’t continue.",
+            technicalDetail: String(describing: catalog),
+            remedy: "Try again later, or download the latest installer."
+          )
+        }
       }
 
       return FailureDisplay(
@@ -1441,6 +1464,44 @@
         technicalDetail: technical,
         remedy:
           "If the installation started, keep your Mac plugged in and check Completed steps before you try again."
+      )
+    }
+
+    /// A TLS certificate date mismatch reported directly by the TLS error chain.
+    private static func certificateDateFailure(
+      technicalDetail: String,
+      now: Date,
+      timeZone: TimeZone
+    ) -> FailureDisplay {
+      let formattedDate = SystemClockCheck.formattedLocalDate(now, timeZone: timeZone)
+      return FailureDisplay(
+        headline: certificateDateFailureHeadline,
+        plainDetail:
+          "The installer couldn’t verify the server’s security certificate for this Mac’s current date and time (\(formattedDate)). Nothing was installed.",
+        technicalDetail: technicalDetail,
+        remedy:
+          "Check this Mac’s date and time in System Settings → General → Date & Time, then choose Check again. If this date and time is correct, do not change it — your network connection may not be secure.",
+        actionURL: dateTimeSettingsURL,
+        actionTitle: openDateAndTime
+      )
+    }
+
+    /// A cryptographically signed catalog whose validity window disagrees with this Mac's clock.
+    private static func catalogDateFailure(
+      technicalDetail: String,
+      now: Date,
+      timeZone: TimeZone
+    ) -> FailureDisplay {
+      let formattedDate = SystemClockCheck.formattedLocalDate(now, timeZone: timeZone)
+      return FailureDisplay(
+        headline: catalogDateFailureHeadline,
+        plainDetail:
+          "The signed release list couldn’t be verified for this Mac’s current date and time (\(formattedDate)). Nothing was installed.",
+        technicalDetail: technicalDetail,
+        remedy:
+          "Check this Mac’s date and time in System Settings → General → Date & Time, then choose Check again. If this date and time is correct, do not change it — your network connection may not be secure.",
+        actionURL: dateTimeSettingsURL,
+        actionTitle: openDateAndTime
       )
     }
 

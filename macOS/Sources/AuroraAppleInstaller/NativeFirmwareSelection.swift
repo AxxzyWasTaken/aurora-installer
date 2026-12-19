@@ -192,10 +192,15 @@
           else { continue }
           overrideKnown = true
         }
+        let withinDefaultCap: Bool
+        if stubOverride != nil || !enforceDeviceMinimum {
+          withinDefaultCap = true
+        } else {
+          withinDefaultCap = try NativeInspectionPolicy.Version.atLeast(
+            Self.defaultTargetFirmwareVersion, entry.version)
+        }
         guard try NativeInspectionPolicy.Version.atLeast(entry.version, minimum),
-          stubOverride != nil || !enforceDeviceMinimum
-            || (try NativeInspectionPolicy.Version.atLeast(
-              Self.defaultTargetFirmwareVersion, entry.version)),
+          withinDefaultCap,
           stubOverride != nil || (target.supportedFirmware?.contains(entry.version) ?? true),
           stubOverride != nil
             || (entry.models?.contains(model) ?? true),
